@@ -69,7 +69,7 @@ pulse-dex index app.apk classes.txt
 pulse-dex java:0 app.apk First.java
 ```
 
-## Rust API · 1.0.0
+## Rust API · 1.0.1
 
 Alternatively, add the dependency directly to your Cargo.toml.
 
