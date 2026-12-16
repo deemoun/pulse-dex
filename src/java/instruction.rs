@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use super::{
+    JavaView, Line, Registers,
+    flow::{self, Node, Node::*},
+    signature, ty, width,
+};
+
+fn call(s: &str, regs: &Registers, allocation: Option<(&str, &str)>) -> Option<String> {
+    let (kind, args) = s.split_once(' ')?;
+    let (list, reference) = args.strip_prefix('{')?.split_once("},")?;
+    let (owner, member) = reference.trim().split_once("->")?;
+    let (name, desc) = member.split_at(member.find('(')?);
+    let (types, _) = signature(desc)?;
+    let words = registers(list, regs)?;
+    let receiver = match kind.split('/').next()? {
+        "invoke-static" => ty(owner),
+        "invoke-super" => "super".into(),
+        "invoke-virtual" | "invoke-interface" | "invoke-direct" => words.first()?.clone(),
+        _ => return None,
+    };
+    let mut pos = usize::from(!kind.starts_with("invoke-static"));
+    let mut args = Vec::new();
+    for t in types {
+        args.push(words.get(pos)?.as_str());
+        pos += width(t);
+    }
+    if pos != words.len() {
+        return None;
+    }
+    let args = args.join(", ");
+    if let Some((dest, allocated)) = allocation {
+        if name != "<init>" || receiver != regs.get(dest) || !kind.starts_with("invoke-direct") {
+            return None;
+        }
+        // Optimizers sometimes inline the entire constructor except Object.<init>.
+        // Keep the exact initialization target visible in this pseudocode.
+        if owner == "Ljava/lang/Object;"
+            && allocated != owner
+            && desc == "()V"
+            && allocated.starts_with('L')
+            && allocated.ends_with(';')
+        {
+            return Some(format!(
+                "{receiver} = new {}() /* Object.<init> only */",
+                ty(allocated)
+            ));
+        }
+        if owner != allocated {
+            return None;
+        }
+        return Some(format!("{receiver} = new {}({args})", ty(owner)));
+    }
+    if name == "<init>" {
+        if receiver == "this" || receiver == "self" {
+            return Some(format!(
+                "{}({args})",
+                if ty(owner) == regs.owner {
+                    "this"
+                } else {
+                    "super"
+                }
+            ));
+        }
+        return None;
+    }
+    Some(format!("{receiver}.{name}({args})"))
+}
+
+fn translate(line: &str, regs: &Registers) -> Option<Node> {
+    let (op, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let base = op.split('/').next()?;
+    let r = |s: &str| regs.get(s.trim());
+    if let Some(label) = op.strip_prefix(':') {
+        return Some(Label(label.into()));
+    }
+    if base == "goto" {
+        return Some(Jump(rest.strip_prefix(':')?.into()));
+    }
+    if base == "const-string" {
+        let (d, s) = rest.split_once(',')?;
+        return Some(Code(format!("{} = {};", r(d), s.trim())));
+    }
+    let fields: Vec<_> = rest.split(',').map(str::trim).collect();
+    let a = fields[0];
+    let d = r(a);
+    let b = || fields.get(1).copied();
+    let c = || fields.get(2).copied();
+    if let Some(cmp) = base.strip_prefix("if-") {
+        let (yes, no) = match cmp.trim_end_matches('z') {
+            "eq" => ("==", "!="),
+            "ne" => ("!=", "=="),
+            "gt" => (">", "<="),
+            "lt" => ("<", ">="),
+            "ge" => (">=", "<"),
+            "le" => ("<=", ">"),
+            _ => return None,
+        };
+        let (other, to) = if cmp.ends_with('z') {
+            ("0".into(), b()?)
+        } else {
+            (r(b()?), c()?)
+        };
+        return Some(Branch {
+            test: format!("{d} {yes} {other}"),
+            inverse: format!("{d} {no} {other}"),
+            target: to.strip_prefix(':')?.into(),
+        });
+    }
+    let text = match base {
+        // Dalvik chooses a different unordered result for cmpg and cmpl.
+        // Float.compare would distinguish signed zeros and mishandle NaN.
+        "cmpg-float" | "cmpl-float" | "cmpg-double" | "cmpl-double" => {
+            let (x, y) = (r(b()?), r(c()?));
+            if base.starts_with("cmpg") {
+                format!("{d} = ({x} < {y} ? -1 : ({x} == {y} ? 0 : 1))")
+            } else {
+                format!("{d} = ({x} > {y} ? 1 : ({x} == {y} ? 0 : -1))")
+            }
+        }
+        "cmp-long" => format!("{d} = Long.compare({}, {})", r(b()?), r(c()?)),
+        "return-void" => "return".into(),
+        "return" | "return-object" | "return-wide" => format!("return {d}"),
+        "throw" => format!("throw {d}"),
+        "const" | "const-wide" => format!("{d} = {}", b()?),
+        "move" | "move-wide" | "move-object" => format!("{d} = {}", r(b()?)),
+        "const-class" => format!("{d} = {}.class", ty(b()?)),
+        "check-cast" => format!("{d} = ({}) {d}", ty(b()?)),
+        "instance-of" => format!("{d} = {} instanceof {}", r(b()?), ty(c()?)),
+        "array-length" => format!("{d} = {}.length", r(b()?)),
+        "new-array" => {
+            let element = ty(c()?.strip_prefix('[')?);
+            let name = element.trim_end_matches("[]");
+            format!("{d} = new {name}[{}]{}", r(b()?), &element[name.len()..])
+        }
+        "nop" => return Some(Skip),
+        _ => {
+            let (action, suffix) = base.split_once('-').unwrap_or((base, ""));
+            match action {
+                "aget" => format!("{d} = {}[{}]", r(b()?), r(c()?)),
+                "aput" => format!("{}[{}] = {d}", r(b()?), r(c()?)),
+                "iget" | "iput" | "sget" | "sput" => {
+                    let instance = action.starts_with('i');
+                    let (owner, field) = if instance { c()? } else { b()? }.split_once("->")?;
+                    let receiver = if instance { r(b()?) } else { ty(owner) };
+                    let field = field.split_once(':')?.0;
+                    if action.ends_with("get") {
+                        format!("{d} = {receiver}.{field}")
+                    } else {
+                        format!("{receiver}.{field} = {d}")
+                    }
+                }
+                "neg" | "not" => format!(
+                    "{d} = {}{}",
+                    if action == "neg" { "-" } else { "~" },
+                    r(b()?)
+                ),
+                _ if suffix.starts_with("to-") => format!("{d} = ({}) {}", &suffix[3..], r(b()?)),
+                _ => {
+                    let operator = match action {
+                        "add" => "+",
+                        "rsub" | "sub" => "-",
+                        "mul" => "*",
+                        "div" => "/",
+                        "rem" => "%",
+                        "and" => "&",
+                        "or" => "|",
+                        "xor" => "^",
+                        "shl" => "<<",
+                        "shr" => ">>",
+                        "ushr" => ">>>",
+                        _ => return None,
+                    };
+                    if op.ends_with("/2addr") {
+                        format!("{d} {operator}= {}", r(b()?))
+                    } else if action == "rsub" {
+                        format!("{d} = {} - {}", c()?, r(b()?))
+                    } else {
+                        format!("{d} = {} {operator} {}", r(b()?), r(c()?))
+                    }
+                }
+            }
+        }
+    };
+    Some(Code(format!("{text};")))
+}
+
+pub(super) fn render(view: &mut JavaView, body: &[Line], regs: &Registers) {
+    let ops: Vec<_> = body
+        .iter()
+        .copied()
+        .filter(|(_, s)| {
+            ![
+                ".line ",
+                ".locals ",
+                ".registers ",
+                ".param ",
+                ".end param",
+                ".prologue",
+                ".epilogue",
+                ".local ",
+                ".end local ",
+                ".restart local ",
+            ]
+            .iter()
+            .any(|p| s.starts_with(p))
+        })
+        .collect();
+    let payloads = super::payload::collect(&ops, regs);
+    let mut nodes = Vec::new();
+    let mut constructors = std::collections::BTreeMap::new();
+    let mut i = 0;
+    while i < ops.len() {
+        let (n, s) = ops[i];
+        if let Some(data) = payloads.get(&i) {
+            nodes.push((
+                n,
+                match data {
+                    Some(text) => Node::Dispatch(text.clone()),
+                    None => Skip,
+                },
+            ));
+            i += 1;
+            continue;
+        }
+        let next = ops.get(i + 1).map_or("", |(_, s)| *s);
+        let mut node = None;
+        if let Some(args) = s
+            .strip_prefix("filled-new-array ")
+            .or_else(|| s.strip_prefix("filled-new-array/range "))
+            && let Some((list, desc)) = args.strip_prefix('{').and_then(|a| a.split_once("},"))
+            && desc.trim().starts_with('[')
+            && let Some(dest) = next.strip_prefix("move-result-object ")
+            && let Some(items) = registers(list, regs)
+        {
+            node = Some(Code(format!(
+                "{} = new {} {{ {} }};",
+                regs.get(dest),
+                ty(desc.trim()),
+                items.join(", ")
+            )));
+            i += 1;
+        } else if let Some(expr) = constructors.remove(&i) {
+            node = Some(Code(expr));
+        } else if s.starts_with("invoke-")
+            && let Some(expr) = call(s, regs, None)
+        {
+            let text = if let Some((kind, dest)) = next.split_once(' ')
+                && matches!(
+                    kind,
+                    "move-result" | "move-result-wide" | "move-result-object"
+                ) {
+                i += 1;
+                format!("{} = {expr};", regs.get(dest))
+            } else {
+                format!("{expr};")
+            };
+            node = Some(Code(text));
+        }
+        // Allow straight-line argument setup before the constructor.
+        if let Some((dest, t)) = s
+            .strip_prefix("new-instance ")
+            .and_then(|s| s.split_once(','))
+        {
+            for (j, &(_, candidate)) in ops.iter().enumerate().skip(i + 1).take(24) {
+                if candidate.starts_with("invoke-direct")
+                    && let Some(expr) = call(candidate, regs, Some((dest, t.trim())))
+                {
+                    constructors.insert(j, format!("{expr};"));
+                    node = Some(Skip);
+                    break;
+                }
+                if ![
+                    "const",
+                    "move",
+                    "invoke-",
+                    "sget",
+                    "iget",
+                    "new-instance",
+                    "check-cast",
+                    "new-array",
+                    "aget",
+                    "array-length ",
+                    "instance-of ",
+                    "add-",
+                    "sub-",
+                    "mul-",
+                    "and-",
+                    "or-",
+                    "shl-",
+                    "shr-",
+                    "int-to-",
+                    "long-to-",
+                ]
+                .iter()
+                .any(|prefix| candidate.starts_with(prefix))
+                    || candidate.contains("/range")
+                    || candidate
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|v| {
+                            v == dest
+                                || (v.starts_with(['p', 'v']) && regs.get(v) == regs.get(dest))
+                        })
+                {
+                    break;
+                }
+            }
+        }
+        nodes.push((
+            n,
+            node.or_else(|| translate(s, regs))
+                .unwrap_or_else(|| Raw(s.into())),
+        ));
+        i += 1;
+    }
+    flow::emit(view, nodes, regs, &ops);
+}
+
+fn registers(list: &str, regs: &Registers) -> Option<Vec<String>> {
+    Some(if let Some((lo, hi)) = list.split_once("..") {
+        let (lo, hi) = (lo.trim(), hi.trim());
+        let absolute = |s: &str| -> Option<usize> {
+            let n = s.get(1..)?.parse::<u16>().ok()? as usize;
+            if s.starts_with('p') {
+                regs.locals?.checked_add(n)
+            } else {
+                Some(n)
+            }
+        };
+        let (a, b) = (absolute(lo)?, absolute(hi)?);
+        if b.checked_sub(a)? > 254 {
+            return None;
+        }
+        (a..=b).map(|n| regs.get(&format!("v{n}"))).collect()
+    } else {
+        list.split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| regs.get(v))
+            .collect()
+    })
+}

@@ -1,0 +1,107 @@
+[workspace]
+members = ["crates/pulse-dex-core"]
+resolver = "3"
+
+[package]
+repository = "https://github.com/deemoun/pulse-dex"
+name = "pulse-dex"
+version = "0.15.0"
+description = "Parallel Android DEX and Smali assembly, disassembly and class browsing in APKs"
+edition = "2024"
+rust-version = "1.89"
+documentation = "https://docs.rs/pulse-dex"
+readme = "README.md"
+keywords = ["android", "dex", "smali", "apk", "dalvik"]
+categories = ["development-tools", "parser-implementations"]
+include = ["src/**", "tests/**", "examples/**", "COPYING", "README.md", "Cargo.lock"]
+license = "GPL-3.0-only"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["cli"]
+apk = ["dep:zip"]
+manifest = ["apk", "dep:native-apk", "dep:rsa"]
+resources = ["apk", "dep:native-apk", "dep:rsa"]
+signing = ["manifest", "native-apk/keystore", "dep:rcgen", "dep:tempfile"]
+cache = ["dep:serde", "dep:postcard", "dep:tempfile"]
+cli = ["signing", "resources", "cache"]
+
+[[bin]]
+name = "pulse-dex"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[dependencies]
+serde = { version = "1", features = ["derive","rc"], optional = true }
+postcard = { version = "1.1", default-features = false, features = ["use-std"], optional = true }
+sha2 = "0.11"
+native-apk = { optional = true, default-features = false, package = "rust-apk", version = "=1.0.0" }
+# rust-apk 1.0 imports PKCS#1 v1.5 from RSA 0.10.
+rsa = { optional = true, version = "0.10", features = ["pkcs1v15"] }
+rcgen = { optional = true, version = "0.14", default-features = false, features = ["ring","pem"] }
+tempfile = { version = "3.27", optional = true }
+smali = { package = "pulse-dex-core", version = "=0.15.0", path = "crates/pulse-dex-core" }
+rayon = "1.12"
+zip = { optional = true, version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[[example]]
+name = "apk"
+required-features = ["apk"]
+
+[[example]]
+name = "multidex"
+required-features = ["apk"]
+
+[[example]]
+name = "manifest"
+required-features = ["manifest"]
+
+[[example]]
+name = "resources"
+required-features = ["resources"]
+
+[[example]]
+name = "bump_version"
+required-features = ["signing"]
+
+[[example]]
+name = "repack"
+required-features = ["signing"]
+
+[[example]]
+name = "replace_dex"
+required-features = ["signing"]
+
+[[example]]
+name = "localize"
+required-features = ["signing", "resources"]
+
+[[test]]
+name = "signing"
+required-features = ["cli"]
+
+[[test]]
+name = "resources"
+required-features = ["cli"]
+
+[[test]]
+name = "manifest"
+required-features = ["cli"]
+
+[[test]]
+name = "roundtrip"
+required-features = ["cli"]
+
+[[example]]
+name = "browse"
+required-features = ["apk"]
+
+[[example]]
+name = "browse_bench"
+required-features = ["apk"]

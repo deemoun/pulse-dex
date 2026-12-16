@@ -1,0 +1,50 @@
+package demo;
+public class Recovery {
+    public static void cleanup(java.lang.Runnable arg0, java.lang.Runnable arg1) {
+        try {
+            arg0.run();
+        } finally {
+            arg1.run();
+        }
+        return;
+    }
+    public static void either(boolean arg0, boolean arg1, java.lang.Runnable arg2) {
+        if ((arg0) || (arg1)) {
+            arg2.run();
+        }
+        return;
+    }
+    public static int high(float arg0, float arg1) {
+        return (arg0 < arg1 ? -1 : (arg0 == arg1 ? 0 : 1));
+    }
+    public static void locked(java.lang.Object arg0, java.lang.Runnable arg1) {
+        synchronized (arg0) {
+            arg1.run();
+        }
+        return;
+    }
+    public static int low(double arg0, double arg1) {
+        return (arg0 > arg1 ? 1 : (arg0 == arg1 ? 0 : -1));
+    }
+    public static int parse(java.lang.String arg0) {
+        try {
+            return java.lang.Integer.parseInt(arg0);
+        } catch (java.lang.NumberFormatException v1) {
+            return -1;
+        }
+    }
+    public static java.lang.String stringify(int arg0) {
+        java.lang.String v0 = java.lang.Integer.toString(arg0);
+        return v0.trim();
+    }
+    public static int sum(int arg0) {
+        int v1 = 0;
+        for (int v0 = 0; v0 < arg0; v0++) {
+            v1 += v0;
+        }
+        return v1;
+    }
+    public static int twice(int arg0) {
+        return arg0 + arg0;
+    }
+}

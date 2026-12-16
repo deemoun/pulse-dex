@@ -1,0 +1,55 @@
+package demo;
+
+public class Recovery {
+    public static void cleanup(Runnable runnable, Runnable runnable2) {
+        try {
+            runnable.run();
+        } finally {
+            runnable2.run();
+        }
+    }
+
+    public static void either(boolean z, boolean z2, Runnable runnable) {
+        if (z || z2) {
+            runnable.run();
+        }
+    }
+
+    public static int high(float f, float f2) {
+        return (f > f2 ? 1 : (f == f2 ? 0 : -1));
+    }
+
+    public static void locked(Object obj, Runnable runnable) {
+        synchronized (obj) {
+            runnable.run();
+        }
+    }
+
+    public static int low(double d, double d2) {
+        return (d > d2 ? 1 : (d == d2 ? 0 : -1));
+    }
+
+    public static int parse(String str) {
+        try {
+            return Integer.parseInt(str);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    public static String stringify(int i) {
+        return Integer.toString(i).trim();
+    }
+
+    public static int sum(int i) {
+        int i2 = 0;
+        for (int i3 = 0; i3 < i; i3++) {
+            i2 += i3;
+        }
+        return i2;
+    }
+
+    public static int twice(int i) {
+        return i + i;
+    }
+}

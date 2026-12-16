@@ -1,0 +1,56 @@
+name: PulseDEX checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --workspace --locked --all-features --all-targets -- -D warnings
+      - run: cargo +stable test --workspace --locked --all-features
+      - run: cargo +stable test --workspace --locked --no-default-features
+      - run: cargo +stable test --locked --no-default-features --features apk --test api
+      - name: Extended deterministic parser tests
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable test --locked --all-features --test robustness
+        env:
+          PULSE_FUZZ_CASES: "5000"
+      - run: cargo +stable run --locked --example roundtrip
+      - run: cargo +stable doc --workspace --locked --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+      - run: cargo +stable build --workspace --locked --release
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: cargo +1.89.0 check --workspace --locked --all-targets --all-features
+      - run: |
+          for feature in apk cache apk,cache manifest resources signing signing,resources cli; do
+            cargo +1.89.0 check --locked -p pulse-dex --all-targets --no-default-features --features "$feature"
+          done
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Check upstream fixture archive and run SDK tests
+        run: |
+          rev=2d78c901c0ad18c78db30664c296239d1535ee3d
+          archive="$RUNNER_TEMP/smali.tar.gz"
+          curl -fsSL --retry 3 "https://codeload.github.com/azw413/smali/tar.gz/$rev" -o "$archive"
+          echo "7d8365f1fbeee87c1924f8f53245f6907945a828ddb2a88f692a2e4f8bfa1a00  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" "smali-$rev/tests"
+          export DEXDUMP
+          DEXDUMP=$(find "$ANDROID_HOME/build-tools" -name dexdump -type f | sort -V | tail -1)
+          test -x "$DEXDUMP"
+          python3 scripts/test-fixtures.py "$RUNNER_TEMP/smali-$rev"
