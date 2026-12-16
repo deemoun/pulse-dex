@@ -13,7 +13,7 @@ assert_eq!(dex.smali_at(0).unwrap().name.as_jni_type(), "LExample;");
 
 Rust 1.89 or newer. DEX and Smali work with default features disabled. The optional
 `android` feature includes the upstream Android archive and XML helpers.
-Use trusted inputs. APIs may change before 1.0.
+Use trusted inputs. The public engine API follows the version of the pulse-dex package.
 
 This GPL-3.0-only fork is based on
 [smali 0.7.0](https://github.com/azw413/smali/tree/2d78c901c0ad18c78db30664c296239d1535ee3d).

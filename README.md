@@ -17,6 +17,7 @@ round-trip example without an Android SDK or Java runtime.
 git clone https://github.com/deemoun/pulse-dex.git
 cd pulse-dex
 cargo build --release --locked
+cargo run --release --locked --bin pulse-dex -- --version
 cargo run --locked --example roundtrip
 ```
 
@@ -27,15 +28,25 @@ cargo run --release --locked --bin pulse-dex -- index app.apk classes.txt
 cargo run --release --locked --bin pulse-dex -- java:0 app.apk First.java
 ```
 
-## Rust API · 0.15.0
+## Rust API · 1.0.0
 
 Use a local checkout as a Cargo dependency. Adjust the path relative to your
-application's Cargo.toml. This version is available from GitHub. It has not been published to crates.io.
+application's Cargo.toml. The example below uses the local 1.0.0 source tree.
 
 ```toml
 [dependencies]
-pulse-dex = { path = "../pulse-dex", version = "0.15.0" }
+pulse-dex = { path = "../pulse-dex", version = "1.0.0" }
 ```
+
+### Compatibility in 1.x
+
+PulseDEX follows semantic versioning independently of PulseAPK-Core. The
+public Rust API includes the low-level `pulse_dex::engine` module. Breaking
+API changes require a new major version. Use `pulse_dex::VERSION` to display
+the linked version or `pulse-dex --version` to check an installed CLI.
+
+Java-like pseudocode, diagnostic wording and progress messages can change
+as the renderer and analysis improve. Use the typed Rust API for integration.
 
 ### Java-like view
 
@@ -354,7 +365,7 @@ Use `set_string_by_id` when multiple packages share a key. Each replacement
 appends a new pool entry and redirects the chosen value. The old text can
 remain in the pool, so editing is unsuitable for removing sensitive data.
 
-Version 0.6 edits existing plain string variants. It preserves other types
+PulseDEX edits existing plain string variants. It preserves other types
 and rejects edits to styled spans, aliases and compound values. Adding keys
 or new locales is outside this version. Keep format placeholders compatible
 with the app. Resource edits leave the manifest and DEX unchanged. Use

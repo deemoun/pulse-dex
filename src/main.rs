@@ -10,6 +10,7 @@ use std::{
 };
 
 const USAGE: &str = "pulse-dex commands:
+  -V, --version
   check FILE.smali
   nav INPUT def|uses|parents|children|callers|callees|complete SYMBOL [CACHE_DIR]
   diff OLD NEW
@@ -32,6 +33,10 @@ INPUT accepts .dex or .apk. --debug creates a new temporary key on each invocati
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().collect();
+    if matches!(&args[1..], [flag] if flag == "-V" || flag == "--version") {
+        println!("pulse-dex {}", pulse_dex::VERSION);
+        return Ok(());
+    }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(8);

@@ -158,3 +158,20 @@ fn worker_count_preserves_debug_offsets_and_utf16_order() {
         assert!(c.to_smali().contains(&format!(".line {line}\n")));
     }
 }
+
+#[test]
+fn version_flags_match_library_and_package() {
+    assert_eq!(pulse_dex::VERSION, env!("CARGO_PKG_VERSION"));
+    for flag in ["-V", "--version"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pulse-dex"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            format!("pulse-dex {}", pulse_dex::VERSION)
+        );
+    }
+}

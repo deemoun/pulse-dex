@@ -15,6 +15,11 @@
 //! a global pool. For a bounded worker count use a local Rayon pool's install method.
 #![deny(missing_docs)]
 
+/// Version of the linked PulseDEX package, suitable for application About dialogs.
+///
+///     println!("Powered by PulseDEX {}", pulse_dex::VERSION);
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Low-level DEX and Smali types, parser and assembler.
 #[allow(missing_docs)]
 pub mod engine;

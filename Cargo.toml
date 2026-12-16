@@ -1,7 +1,7 @@
 [package]
 repository = "https://github.com/deemoun/pulse-dex"
 name = "pulse-dex"
-version = "0.15.0"
+version = "1.0.0"
 description = "Parallel Android DEX and Smali assembly, disassembly and class browsing in APKs"
 edition = "2024"
 rust-version = "1.89"
