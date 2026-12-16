@@ -50,6 +50,9 @@ pub struct AnnotationSetItem {
 impl AnnotationSetItem {
     pub fn read(bytes: &[u8], ix: &mut usize) -> Result<AnnotationSetItem, DexError> {
         let size = read_u4(bytes, ix)? as usize;
+        if size > bytes.len().saturating_sub(*ix) / 4 {
+            return Err(DexError::new("Annotation offsets exceed remaining data"));
+        }
         let mut entries = Vec::with_capacity(size);
         for _ in 0..size {
             entries.push(read_u4(bytes, ix)?);
@@ -79,6 +82,9 @@ pub struct AnnotationSetRefList {
 impl AnnotationSetRefList {
     pub fn read(bytes: &[u8], ix: &mut usize) -> Result<AnnotationSetRefList, DexError> {
         let size = read_u4(bytes, ix)? as usize;
+        if size > bytes.len().saturating_sub(*ix) / 4 {
+            return Err(DexError::new("Annotation offsets exceed remaining data"));
+        }
         let mut list = Vec::with_capacity(size);
         for _ in 0..size {
             list.push(read_u4(bytes, ix)?);
@@ -174,6 +180,14 @@ impl AnnotationsDirectoryItem {
         let annotated_methods_size = read_u4(bytes, ix)? as usize;
         let annotated_parameters_size = read_u4(bytes, ix)? as usize;
 
+        // All three tables use pairs of u32 values. Validate the combined
+        // extent before reserving any storage, including on 32-bit hosts.
+        let entries = fields_size
+            .saturating_add(annotated_methods_size)
+            .saturating_add(annotated_parameters_size);
+        if entries > bytes.len().saturating_sub(*ix) / 8 {
+            return Err(DexError::new("Annotation directory exceeds remaining data"));
+        }
         let mut field_annotations = Vec::with_capacity(fields_size);
         for _ in 0..fields_size {
             field_annotations.push(FieldAnnotations::read(bytes, ix)?);
@@ -279,4 +293,25 @@ mod tests {
         assert_eq!(ix, buf.len());
         assert_eq!(dir, dir2);
     }
+}
+
+#[test]
+fn reject_impossible_annotation_counts_before_reserving() {
+    let count = u32::MAX.to_le_bytes();
+    assert!(AnnotationSetItem::read(&count, &mut 0).is_err());
+    assert!(AnnotationSetRefList::read(&count, &mut 0).is_err());
+    for offset in [4, 8, 12] {
+        let mut directory = [0u8; 16];
+        directory[offset..offset + 4].copy_from_slice(&count);
+        let mut cursor = 0;
+        assert!(AnnotationsDirectoryItem::read(&directory, &mut cursor).is_err());
+        assert_eq!(cursor, 16);
+    }
+    let mut directory = [0u8; 32];
+    directory[4] = 1;
+    directory[8] = 1;
+    assert!(AnnotationsDirectoryItem::read(&directory, &mut 0).is_ok());
+    let mut cursor = 0;
+    assert!(AnnotationsDirectoryItem::read(&directory[..31], &mut cursor).is_err());
+    assert_eq!(cursor, 16);
 }

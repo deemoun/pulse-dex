@@ -1029,6 +1029,14 @@ impl SmaliClass {
     ///
     /// ```
     pub fn from_smali(s: &str) -> Result<SmaliClass, SmaliError> {
+        // Preserve the allocation-free path for canonical LF input.
+        let normalized;
+        let s = if s.contains("\r\n") {
+            normalized = s.replace("\r\n", "\n");
+            normalized.as_str()
+        } else {
+            s
+        };
         let d = parse_class(s);
         match d {
             Ok((_, cl)) => Ok(cl),

@@ -14,6 +14,10 @@ impl EncodedAnnotation {
     pub fn read(bytes: &[u8], ix: &mut usize) -> Result<EncodedAnnotation, DexError> {
         let type_idx = read_uleb128(bytes, ix)?;
         let size = read_uleb128(bytes, ix)? as usize;
+        // Each element needs at least a name index and a value header.
+        if size > bytes.len().saturating_sub(*ix) / 2 {
+            return Err(DexError::new("Annotation elements exceed remaining data"));
+        }
         let mut elements = Vec::with_capacity(size);
 
         for _ in 0..size {
@@ -495,6 +499,9 @@ pub fn write_encoded_array(encoded_array: &[EncodedValue], bytes: &mut Vec<u8>) 
 pub fn read_encoded_array(bytes: &[u8], ix: &mut usize) -> Result<Vec<EncodedValue>, DexError> {
     let size = read_uleb128(bytes, ix)? as usize;
 
+    if size > bytes.len().saturating_sub(*ix) {
+        return Err(DexError::new("Encoded array exceeds remaining data"));
+    }
     let mut values = Vec::with_capacity(size);
     for _ in 0..size {
         values.push(EncodedValue::read(bytes, ix)?);
@@ -670,4 +677,15 @@ mod tests {
 
         assert_eq!(annotation, read_annotation);
     }
+}
+
+#[test]
+fn reject_impossible_encoded_counts_before_reserving() {
+    let mut cursor = 0;
+    assert!(read_encoded_array(&[2, 0x1e], &mut cursor).is_err());
+    assert_eq!(cursor, 1);
+    cursor = 0;
+    assert!(EncodedAnnotation::read(&[0, 1, 0], &mut cursor).is_err());
+    assert_eq!(cursor, 2);
+    assert!(EncodedAnnotation::read(&[0, 1, 0, 0x1e], &mut 0).is_ok());
 }

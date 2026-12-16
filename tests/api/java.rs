@@ -538,3 +538,10 @@ fn optimized_object_constructor_keeps_initialization_target() -> Result<()> {
     assert_eq!(other.unsupported.len(), 2);
     Ok(())
 }
+
+#[test]
+fn windows_smali_line_endings_produce_the_same_dex() -> Result<()> {
+    let windows = RECOVERY.replace('\n', "\r\n");
+    assert_eq!(assemble(&[windows.as_str()])?, assemble(&[RECOVERY])?);
+    Ok(())
+}
