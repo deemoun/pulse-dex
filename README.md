@@ -1,5 +1,8 @@
 # PulseDEX
 
+[![crates.io](https://img.shields.io/crates/v/pulse-dex.svg)](https://crates.io/crates/pulse-dex)
+[![docs.rs](https://docs.rs/pulse-dex/badge.svg)](https://docs.rs/pulse-dex/)
+
 A standalone Rust library and CLI for assembling, disassembling and browsing Android DEX
 files. Open single-DEX and multidex APKs directly. PulseDEX uses a parallel fork of [smali 0.7.0](https://github.com/azw413/smali).
 The library, CLI and engine are distributed under [GPL-3.0-only](COPYING).
@@ -8,34 +11,71 @@ PulseDEX powers DEX workflows originally developed for
 [PulseAPK-Core](https://github.com/deemoun/PulseAPK-Core), a desktop toolkit for Android APKs.
 You can use this repository independently.
 
-## Quick start
+## Installation
 
-Install Rust 1.89 or newer with Cargo. Build from source and run a small
-round-trip example without an Android SDK or Java runtime.
+### Rust library
+
+Run this in your Rust project to [add PulseDEX from crates.io](https://crates.io/crates/pulse-dex).
+
+```sh
+cargo add pulse-dex@1
+```
+
+For DEX and Smali only, use `cargo add pulse-dex@1 --no-default-features`.
+See the [Rust API documentation](https://docs.rs/pulse-dex/) and the
+[feature table](#choose-a-feature-set).
+
+### CLI with Cargo
+
+Install Rust 1.89 or newer and run the following commands.
+
+```sh
+cargo install pulse-dex --locked
+pulse-dex --version
+pulse-dex --help
+```
+
+### Prebuilt CLI
+
+Open [GitHub Releases](https://github.com/deemoun/pulse-dex/releases) and
+choose the archive for your operating system and processor. Compare its
+SHA-256 digest with the entry in `SHA256SUMS` before extracting it.
+
+| System | Archive suffix | After extraction |
+| --- | --- | --- |
+| Linux | `linux-x64.tar.gz` or `linux-arm64.tar.gz` | Run `./pulse-dex --version` |
+| macOS | `macos-arm64.tar.gz` for Apple silicon or `macos-x64.tar.gz` for Intel | Run `./pulse-dex --version` |
+| Windows | `windows-x64.zip` | Run `.\pulse-dex.exe --version` in PowerShell |
+
+Run the command inside the extracted folder. Add that folder to your
+`PATH` to run `pulse-dex` from any directory. The CLI runs without Java
+or the Android SDK.
+
+### Build from source
 
 ```sh
 git clone https://github.com/deemoun/pulse-dex.git
 cd pulse-dex
 cargo build --release --locked
-cargo run --release --locked --bin pulse-dex -- --version
 cargo run --locked --example roundtrip
 ```
 
-For an APK, replace app.apk with a local file and choose unused output paths.
+## Quick start
+
+Replace `app.apk` with a local APK. Choose unused paths for the outputs.
 
 ```sh
-cargo run --release --locked --bin pulse-dex -- index app.apk classes.txt
-cargo run --release --locked --bin pulse-dex -- java:0 app.apk First.java
+pulse-dex index app.apk classes.txt
+pulse-dex java:0 app.apk First.java
 ```
 
 ## Rust API · 1.0.0
 
-Use a local checkout as a Cargo dependency. Adjust the path relative to your
-application's Cargo.toml. The example below uses the local 1.0.0 source tree.
+Alternatively, add the dependency directly to your Cargo.toml.
 
 ```toml
 [dependencies]
-pulse-dex = { path = "../pulse-dex", version = "1.0.0" }
+pulse-dex = "1.0"
 ```
 
 ### Compatibility in 1.x
@@ -291,7 +331,7 @@ archive helpers. It is independent of the high-level APK reader.
 
 ```toml
 [dependencies]
-pulse-dex = { path = "../pulse-dex", default-features = false, features = ["apk"] }
+pulse-dex = { version = "1.0", default-features = false, features = ["apk"] }
 ```
 
 ### Browse an APK directly

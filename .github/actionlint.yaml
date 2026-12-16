@@ -1,0 +1,4 @@
+# Older actionlint releases predate the GitHub-hosted Intel runner label.
+self-hosted-runner:
+  labels:
+    - macos-15-intel

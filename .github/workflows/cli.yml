@@ -1,0 +1,71 @@
+name: PulseDEX CLI
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, platform: linux-x64, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-gnu }
+          - { os: macos-15-intel, platform: macos-x64, target: x86_64-apple-darwin }
+          - { os: macos-15, platform: macos-arm64, target: aarch64-apple-darwin }
+          - { os: windows-2022, platform: windows-x64, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Test library and CLI
+        run: |
+          cargo +stable test --locked --all-features
+          cargo +stable test --locked --no-default-features
+      - name: Build native library and CLI
+        run: |
+          rustc +stable -vV | tr -d '\r' | grep -Fx "host: $TARGET"
+          cargo +stable build --locked --release --lib --bin pulse-dex --target "$TARGET"
+      - name: Package and smoke-test the archive
+        run: |
+          set -euo pipefail
+          version=$(cargo +stable pkgid -p pulse-dex | tr -d '\r' | sed 's/.*[#@]//')
+          name="pulse-dex-$version-$PLATFORM"
+          exe=pulse-dex
+          if [[ "$PLATFORM" == windows-* ]]; then exe=pulse-dex.exe; fi
+          mkdir -p "$name" dist smoke
+          cp "target/$TARGET/release/$exe" README.md COPYING "$name/"
+          if [[ "$PLATFORM" == windows-* ]]; then
+            7z a -tzip "dist/$name.zip" "$name"
+            7z x "dist/$name.zip" -osmoke
+          else
+            tar -czf "dist/$name.tar.gz" "$name"
+            tar -xzf "dist/$name.tar.gz" -C smoke
+          fi
+          bin="smoke/$name/$exe"
+          "$bin" --version | tr -d '\r' | grep -Fx "pulse-dex $version"
+          "$bin" build tests/api/fixtures smoke/check.dex
+          "$bin" index smoke/check.dex smoke/classes.txt
+          grep -Fx 'Ldemo/Recovery;' smoke/classes.txt
+          "$bin" java:0 smoke/check.dex smoke/Recovery.java
+          grep -F 'class Recovery' smoke/Recovery.java
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+        id: package
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
