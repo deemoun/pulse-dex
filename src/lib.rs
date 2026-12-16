@@ -15,6 +15,10 @@
 //! a global pool. For a bounded worker count use a local Rayon pool's install method.
 #![deny(missing_docs)]
 
+/// Low-level DEX and Smali types, parser and assembler.
+#[allow(missing_docs)]
+pub mod engine;
+
 /// Typed editing of compiled Android manifests.
 #[cfg(feature = "manifest")]
 pub mod manifest;
@@ -50,10 +54,10 @@ pub use java::{JavaView, java_view};
 pub use job::{CancellationToken, Job, Phase, Progress};
 mod assembly;
 mod error;
+use crate::engine::dex::DexFile as RawDex;
 pub use assembly::{BuildOptions, assemble, build};
 pub use error::Error;
 use rayon::prelude::*;
-use smali::dex::DexFile as RawDex;
 use std::{fs, io::Write, path::Path};
 
 /// Result type returned by PulseDEX operations.
@@ -187,7 +191,7 @@ impl DexFile {
     fn batches(
         &self,
         size: usize,
-    ) -> impl Iterator<Item = Result<Vec<smali::types::SmaliClass>>> + '_ {
+    ) -> impl Iterator<Item = Result<Vec<crate::engine::types::SmaliClass>>> + '_ {
         let batches = self
             .inner
             .smali_batches(std::num::NonZeroUsize::new(size).unwrap());

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+use crate::engine::{dex::builder::build_dex_file_bytes, types::SmaliClass};
 use crate::{DexFile, Error, Result, version_of};
 use rayon::prelude::*;
-use smali::{dex::builder::build_dex_file_bytes, types::SmaliClass};
 use std::{
     collections::HashSet,
     fs,

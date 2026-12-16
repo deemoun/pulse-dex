@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+use crate::engine::types::SmaliClass;
 use crate::{DexFile, Error, Job, Phase, Result};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
-use smali::types::SmaliClass;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,

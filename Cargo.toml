@@ -1,7 +1,3 @@
-[workspace]
-members = ["crates/pulse-dex-core"]
-resolver = "3"
-
 [package]
 repository = "https://github.com/deemoun/pulse-dex"
 name = "pulse-dex"
@@ -25,7 +21,8 @@ apk = ["dep:zip"]
 manifest = ["apk", "dep:native-apk", "dep:rsa"]
 resources = ["apk", "dep:native-apk", "dep:rsa"]
 signing = ["manifest", "native-apk/keystore", "dep:rcgen", "dep:tempfile"]
-cache = ["dep:serde", "dep:postcard", "dep:tempfile"]
+android = ["dep:zip", "dep:flate2", "dep:quick-xml"]
+cache = ["serde/rc", "dep:postcard", "dep:tempfile"]
 cli = ["signing", "resources", "cache"]
 
 [[bin]]
@@ -34,7 +31,7 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [dependencies]
-serde = { version = "1", features = ["derive","rc"], optional = true }
+serde = { version = "1", features = ["derive"] }
 postcard = { version = "1.1", default-features = false, features = ["use-std"], optional = true }
 sha2 = "0.11"
 native-apk = { optional = true, default-features = false, package = "rust-apk", version = "=1.0.0" }
@@ -42,7 +39,18 @@ native-apk = { optional = true, default-features = false, package = "rust-apk", 
 rsa = { optional = true, version = "0.10", features = ["pkcs1v15"] }
 rcgen = { optional = true, version = "0.14", default-features = false, features = ["ring","pem"] }
 tempfile = { version = "3.27", optional = true }
-smali = { package = "pulse-dex-core", version = "=0.15.0", path = "crates/pulse-dex-core" }
+nom = "8"
+cesu8 = "1.1.0"
+log = "0.4"
+bitflags = "2.9"
+once_cell = "1.21"
+rangemap = "1.6"
+num-traits = "0.2"
+adler2 = "2"
+sha1 = "0.10"
+crc32fast = "1.3"
+flate2 = { optional = true, version = "1.0", default-features = false, features = ["rust_backend"] }
+quick-xml = { version = "0.42", optional = true }
 rayon = "1.12"
 zip = { optional = true, version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

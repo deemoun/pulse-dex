@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish both packages to crates.io after verification
+        description: Publish pulse-dex to crates.io after verification
         type: boolean
         default: false
 permissions:
@@ -24,10 +24,10 @@ jobs:
       - run: cargo +stable doc --workspace --locked --all-features --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
-      - name: Verify both packages without uploading
-        run: cargo +stable publish --workspace --locked --dry-run
-      - name: Publish workspace in dependency order
+      - name: Verify pulse-dex without uploading
+        run: cargo +stable publish -p pulse-dex --locked --dry-run
+      - name: Publish pulse-dex
         if: inputs.publish
-        run: cargo +stable publish --workspace --locked
+        run: cargo +stable publish -p pulse-dex --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

@@ -9,10 +9,10 @@ fixtures = Path(sys.argv[1]).resolve()
 if not (fixtures / "tests/rootbeer.dex").is_file():
     sys.exit("Pass the smali source directory containing tests/rootbeer.dex")
 messages = subprocess.check_output(
-    ["cargo", "test", "-p", "pulse-dex-core", "--lib", "--locked",
+    ["cargo", "test", "-p", "pulse-dex", "--lib", "--locked",
      "--all-features", "--no-run", "--message-format=json"],
     cwd=root, text=True,
 )
 binary, = (m["executable"] for m in map(json.loads, messages.splitlines())
-           if m.get("executable") and m["target"]["name"] == "pulse_dex_core")
+           if m.get("executable") and m["target"]["name"] == "pulse_dex")
 subprocess.run([binary, "--ignored", "--test-threads=2"], cwd=fixtures, check=True)

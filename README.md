@@ -256,14 +256,17 @@ paired timings and peak memory measurements.
 
 ### Choose a feature set
 
-The workspace contains `pulse-dex-core` (low-level Smali and DEX engine) and
-`pulse-dex` (public API and CLI). Both require Rust 1.89 or newer.
+The single `pulse-dex` package includes the Rust API, CLI and
+[low-level engine](src/engine/README.md). It requires Rust 1.89 or newer.
+Use `pulse_dex::DexFile` for browsing and `pulse_dex::engine` for direct
+access to DEX structures and the Smali parser.
 The default build includes the CLI and all high-level APIs. For just the
 DEX library set `default-features = false`. Add features as needed.
 
 | Feature | Functionality |
 | --- | --- |
 | none | DEX and Smali assembly, disassembly and class browsing |
+| `android` | Low-level Android archive and XML helpers in `engine::android` |
 | `apk` | ZIP, APK and multidex reading |
 | `manifest` | Binary Android manifest editing and `apk` |
 | `resources` | Resource tables, translations and `apk` |
@@ -575,11 +578,11 @@ strict read-back, malformed input and protection of existing output files.
 ## Assembly
 
 PulseDEX uses a local GPL-3.0-only fork of
-[smali 0.7.0](https://github.com/azw413/smali), kept under crates/pulse-dex-core.
+[smali 0.7.0](https://github.com/azw413/smali), kept under src/engine.
 The CLI was extracted from [PulseAPK-Core](https://github.com/deemoun/PulseAPK-Core/tree/b269fa0/tools/pulse-dex).
 Development here is independent of the desktop release cycle.
 
-Changes on 2026-12-15 in crates/pulse-dex-core/src/dex/builder.rs deduplicate strings before
+Changes on 2026-12-15 in src/engine/dex/builder.rs deduplicate strings before
 sorting in DEX UTF-16 order. Classes share immutable index pools. Workers
 assemble local chunks, then the writer combines them in topological order
 and rebases code and debug references before computing final offsets.
@@ -587,7 +590,7 @@ The parallel path uses additional temporary storage for pending chunks.
 
 ## Disassembly
 
-The 2026-12-15 change to crates/pulse-dex-core/src/dex/dex_file.rs uses the same
+The 2026-12-15 change to src/engine/dex/dex_file.rs uses the same
 bounded Rayon pool to decode classes against shared immutable tables.
 Indexed collection preserves the original class order. The regression test
 compares output from one and four workers including debug line information.

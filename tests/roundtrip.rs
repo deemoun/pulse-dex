@@ -101,7 +101,7 @@ fn ordered_parallel_roundtrip() {
 
 #[test]
 fn worker_count_preserves_debug_offsets_and_utf16_order() {
-    use smali::{dex::builder::build_dex_file_bytes, types::SmaliClass};
+    use pulse_dex::engine::{dex::builder::build_dex_file_bytes, types::SmaliClass};
     let classes: Vec<_> = (1..=64)
         .map(|line| {
             SmaliClass::from_smali(&format!(
@@ -130,7 +130,7 @@ fn worker_count_preserves_debug_offsets_and_utf16_order() {
     };
     let serial = build(1);
     assert_eq!(serial, build(4));
-    let dex = smali::dex::DexFile::from_bytes(&serial).unwrap();
+    let dex = pulse_dex::engine::dex::DexFile::from_bytes(&serial).unwrap();
     let strings: Vec<_> = dex.strings.iter().map(|s| s.to_string().unwrap()).collect();
     assert_eq!(
         strings.iter().filter(|v| v.starts_with("prefix")).count(),

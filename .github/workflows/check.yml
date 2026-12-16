@@ -35,7 +35,7 @@ jobs:
       - run: rustup toolchain install 1.89.0 --profile minimal
       - run: cargo +1.89.0 check --workspace --locked --all-targets --all-features
       - run: |
-          for feature in apk cache apk,cache manifest resources signing signing,resources cli; do
+          for feature in android apk cache apk,cache manifest resources signing signing,resources cli; do
             cargo +1.89.0 check --locked -p pulse-dex --all-targets --no-default-features --features "$feature"
           done
   fixtures:

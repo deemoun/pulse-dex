@@ -65,8 +65,8 @@ impl From<io::Error> for Error {
         Self::Io(e)
     }
 }
-impl From<smali::dex::error::DexError> for Error {
-    fn from(e: smali::dex::error::DexError) -> Self {
+impl From<crate::engine::dex::error::DexError> for Error {
+    fn from(e: crate::engine::dex::error::DexError) -> Self {
         Self::Dex(e.to_string())
     }
 }

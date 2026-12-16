@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use smali::types::SmaliClass;
+use crate::engine::types::SmaliClass;
 use std::collections::BTreeSet;
 
 /// A parser or declaration error for a Smali editor.
