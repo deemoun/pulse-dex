@@ -27,6 +27,65 @@ fn call(s: &str, regs: &Registers, allocation: Option<(&str, &str)>) -> Option<S
     if pos != words.len() {
         return None;
     }
+    // Match the full descriptor. Floating-point Intrinsics overloads
+    // have different NaN and signed-zero behavior.
+    if kind.starts_with("invoke-static") && owner == "Lkotlin/jvm/internal/Intrinsics;" {
+        match (member, args.as_slice()) {
+            ("areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z", [x, y]) => {
+                return Some(format!("java.util.Objects.equals({x}, {y})"));
+            }
+            ("stringPlus(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/String;", [x, y]) => {
+                return Some(format!("(String.valueOf((Object) {x}) + {y})"));
+            }
+            (
+                "checkNotNullParameter(Ljava/lang/Object;Ljava/lang/String;)V"
+                | "checkParameterIsNotNull(Ljava/lang/Object;Ljava/lang/String;)V"
+                | "checkNotNullExpressionValue(Ljava/lang/Object;Ljava/lang/String;)V"
+                | "checkNotNull(Ljava/lang/Object;)V",
+                _,
+            ) => return Some(format!("Intrinsics.{name}({})", args.join(", "))),
+            _ => {}
+        }
+    }
+    if regs.readable && kind.starts_with("invoke-static") {
+        match (owner, member, args.as_slice()) {
+            (
+                "Lkotlin/collections/CollectionsKt;",
+                "listOf(Ljava/lang/Object;)Ljava/util/List;",
+                [a],
+            ) => return Some(format!("kotlin.collections.listOf({a})")),
+            ("Lkotlin/collections/SetsKt;", "setOf(Ljava/lang/Object;)Ljava/util/Set;", [a]) => {
+                return Some(format!("kotlin.collections.setOf({a})"));
+            }
+            ("Lkotlin/collections/MapsKt;", "mapOf(Lkotlin/Pair;)Ljava/util/Map;", [a]) => {
+                return Some(format!("kotlin.collections.mapOf({a})"));
+            }
+            ("Lkotlin/ranges/RangesKt;", "until(II)Lkotlin/ranges/IntRange;", [a, b]) => {
+                return Some(format!("kotlin.ranges.until({a}, {b})"));
+            }
+            ("Lkotlin/jvm/internal/Intrinsics;", "compare(II)I", [a, b]) => {
+                return Some(format!("Integer.compare({a}, {b})"));
+            }
+            ("Lkotlin/jvm/internal/Intrinsics;", "compare(JJ)I", [a, b]) => {
+                return Some(format!("Long.compare({a}, {b})"));
+            }
+            ("Lkotlin/collections/CollectionsKt;", "emptyList()Ljava/util/List;", []) => {
+                return Some("kotlin.collections.emptyList()".into());
+            }
+            ("Lkotlin/collections/SetsKt;", "emptySet()Ljava/util/Set;", []) => {
+                return Some("kotlin.collections.emptySet()".into());
+            }
+            ("Lkotlin/collections/MapsKt;", "emptyMap()Ljava/util/Map;", []) => {
+                return Some("kotlin.collections.emptyMap()".into());
+            }
+            (
+                "Lkotlin/TuplesKt;",
+                "to(Ljava/lang/Object;Ljava/lang/Object;)Lkotlin/Pair;",
+                [a, b],
+            ) => return Some(format!("new kotlin.Pair({a}, {b})")),
+            _ => {}
+        }
+    }
     let args = args.join(", ");
     if let Some((dest, allocated)) = allocation {
         if name != "<init>" || receiver != regs.get(dest) || !kind.starts_with("invoke-direct") {
@@ -46,7 +105,14 @@ fn call(s: &str, regs: &Registers, allocation: Option<(&str, &str)>) -> Option<S
             ));
         }
         if owner != allocated {
-            return None;
+            if !regs.dex.is_some_and(|dex| dex.inherits(allocated, owner)) {
+                return None;
+            }
+            return Some(format!(
+                "{receiver} = new {}({args}) /* {}.<init> only */",
+                ty(allocated),
+                ty(owner)
+            ));
         }
         return Some(format!("{receiver} = new {}({args})", ty(owner)));
     }
@@ -132,6 +198,8 @@ fn translate(line: &str, regs: &Registers) -> Option<Node> {
             let name = element.trim_end_matches("[]");
             format!("{d} = new {name}[{}]{}", r(b()?), &element[name.len()..])
         }
+        "neg-int" if regs.readable => format!("{d} = -{}", r(b()?)),
+        "not-int" if regs.readable => format!("{d} = ~{}", r(b()?)),
         "nop" => return Some(Skip),
         _ => {
             let (action, suffix) = base.split_once('-').unwrap_or((base, ""));
@@ -261,7 +329,7 @@ pub(super) fn render(view: &mut JavaView, body: &[Line], regs: &Registers) {
             .strip_prefix("new-instance ")
             .and_then(|s| s.split_once(','))
         {
-            for (j, &(_, candidate)) in ops.iter().enumerate().skip(i + 1).take(24) {
+            for (j, &(_, candidate)) in ops.iter().enumerate().skip(i + 1).take(64) {
                 if candidate.starts_with("invoke-direct")
                     && let Some(expr) = call(candidate, regs, Some((dest, t.trim())))
                 {
@@ -271,6 +339,16 @@ pub(super) fn render(view: &mut JavaView, body: &[Line], regs: &Registers) {
                 }
                 if ![
                     "const",
+                    "filled-new-array",
+                    "xor-",
+                    "neg-",
+                    "not-",
+                    "ushr-",
+                    "float-to-",
+                    "double-to-",
+                    "cmp",
+                    "div-",
+                    "rem-",
                     "move",
                     "invoke-",
                     "sget",
@@ -293,13 +371,7 @@ pub(super) fn render(view: &mut JavaView, body: &[Line], regs: &Registers) {
                 ]
                 .iter()
                 .any(|prefix| candidate.starts_with(prefix))
-                    || candidate.contains("/range")
-                    || candidate
-                        .split(|c: char| !c.is_ascii_alphanumeric())
-                        .any(|v| {
-                            v == dest
-                                || (v.starts_with(['p', 'v']) && regs.get(v) == regs.get(dest))
-                        })
+                    || touches(candidate, dest, regs)
                 {
                     break;
                 }
@@ -338,4 +410,22 @@ fn registers(list: &str, regs: &Registers) -> Option<Vec<String>> {
             .map(|v| regs.get(v))
             .collect()
     })
+}
+
+// An invoke-range may set up a completely unrelated argument list. Check
+// its interior registers too, including parameter aliases.
+fn touches(s: &str, dest: &str, regs: &Registers) -> bool {
+    let key = regs.get(dest);
+    if let Some((_, args)) = s.split_once(" {")
+        && let Some((list, _)) = args.split_once('}')
+    {
+        return registers(list, regs).is_none_or(|words| words.contains(&key));
+    }
+    let args = s.split_once(' ').map_or("", |p| p.1);
+    args.split(',')
+        .map(str::trim)
+        .take_while(|s| {
+            s.starts_with(['v', 'p']) && s.get(1..).is_some_and(|n| n.parse::<u16>().is_ok())
+        })
+        .any(|r| regs.get(r) == key)
 }

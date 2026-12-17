@@ -55,7 +55,7 @@ pub use navigation::{Location, Navigation, symbol_at};
 mod java;
 mod job;
 pub use analysis::{Change, ClassChange, Hit, Scope};
-pub use java::{JavaView, java_view};
+pub use java::{JavaMethodReport, JavaStyle, JavaView, java_view, java_view_with_style};
 pub use job::{CancellationToken, Job, Phase, Progress};
 mod assembly;
 mod error;
@@ -86,6 +86,7 @@ pub struct DexFile {
     inner: RawDex,
     version: u32,
     classes: Vec<String>,
+    java_parents: std::sync::OnceLock<std::collections::HashMap<String, Option<usize>>>,
 }
 
 impl DexFile {
@@ -121,6 +122,7 @@ impl DexFile {
             inner,
             version,
             classes,
+            java_parents: Default::default(),
         })
     }
 

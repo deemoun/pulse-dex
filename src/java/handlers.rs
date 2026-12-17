@@ -58,7 +58,16 @@ pub(super) fn lift(rows: &mut Vec<Row>, regs: &Registers) -> bool {
     if recover(rows, regs).is_some() {
         return true;
     }
-    if let Some(result) = nested(rows, regs) {
+    if let Some(result) = regions(rows, regs)
+        .or_else(|| nested(rows, regs))
+        .or_else(|| {
+            if regs.readable {
+                hierarchy(rows, regs, 0)
+            } else {
+                None
+            }
+        })
+    {
         *rows = result;
         return true;
     }
@@ -303,4 +312,638 @@ fn recover(rows: &mut Vec<Row>, regs: &Registers) -> Option<()> {
         rows.push((rows[last - 1].0, Close(String::new())));
     }
     Some(())
+}
+
+// DEX places directives either after the protected range or at method end.
+// Resolve every boundary before editing. Reject shared normal entry points.
+struct Rule {
+    a: usize,
+    b: usize,
+    h: usize,
+    kind: Option<String>,
+}
+fn regions(rows: &[Row], regs: &Registers) -> Option<Vec<Row>> {
+    if rows.iter().any(|(_, n)| matches!(n, Dispatch(_))) {
+        return None;
+    }
+    let mut code = Vec::new();
+    let mut rules = Vec::new();
+    let mut labels = std::collections::HashMap::new();
+    for row in rows {
+        if let Some(s) = raw(row).filter(|s| s.starts_with(".catch")) {
+            if rules.len() >= 32 {
+                return None;
+            }
+            rules.push(s);
+        } else {
+            if let Label(name) = &row.1
+                && labels.insert(name.as_str(), code.len()).is_some()
+            {
+                return None;
+            }
+            code.push(row.clone())
+        }
+    }
+    let lookup = |s: &str| labels.get(s.trim().strip_prefix(':')?).copied();
+    let mut parsed = Vec::new();
+    for rule in rules {
+        let (k, rest) = rule.split_once('{')?;
+        let (span, to) = rest.split_once('}')?;
+        let (lo, hi) = span.split_once("..")?;
+        let (a, b, h) = (lookup(lo)?, lookup(hi)?, lookup(to)?);
+        if a >= b || b > h {
+            return None;
+        }
+        let kind = if k.trim() == ".catchall" {
+            None
+        } else {
+            let desc = k.trim().strip_prefix(".catch ")?;
+            if !desc.starts_with('L') || !desc.ends_with(';') {
+                return None;
+            }
+            Some(ty(desc))
+        };
+        parsed.push(Rule { a, b, h, kind })
+    }
+    let first = parsed.first()?;
+    let (a, b, h) = (first.a, first.b, first.h);
+
+    let private = |i: usize| matches!(&code[i].1,Label(s) if refs(&code,s)==0);
+    if !private(a) {
+        return None;
+    }
+    if first.kind.is_none()
+        && a > 0
+        && let Some(lock) = raw(&code[a - 1]).and_then(|s| s.strip_prefix("monitor-enter "))
+    {
+        if !private(b) || !private(h) {
+            return None;
+        }
+        let lock = lock.to_owned();
+        if regs.readable && parsed.len() >= 3 {
+            return split_monitor(code, &parsed, &lock, regs);
+        }
+        return monitor(code, &parsed, lock, regs);
+    }
+    if !closed(&code, a + 1, b) {
+        return None;
+    }
+    // An ignored exception resumes at the first instruction after the try.
+    if b == h && parsed.len() == 1 {
+        let t = first.kind.as_deref().unwrap_or("Throwable");
+        if code
+            .get(h + 1)
+            .and_then(raw)
+            .is_some_and(|s| s.starts_with("move-exception"))
+        {
+            return None;
+        }
+        structure(&mut code[a + 1..b]);
+        code[a].1 = Open("try".into());
+        let anchor = code[b].0;
+        code.splice(
+            b..b,
+            [
+                (anchor, Handler(format!("catch ({t} ignored)"))),
+                (anchor, Close(String::new())),
+            ],
+        );
+        if private_label(&code[b + 2], &code) {
+            code[b + 2].1 = Skip
+        }
+        return Some(code);
+    }
+    if !private(b) || !private(h) {
+        return None;
+    }
+    if parsed.len() == 1 && first.kind.is_some() && regs.readable {
+        return detached(code, first, regs);
+    }
+    if first.kind.is_some()
+        && parsed.iter().any(|r| r.kind.is_none() && r.a != a)
+        && (regs.readable || parsed.len() == 3)
+    {
+        return typed_finally(code, &parsed, regs);
+    }
+    if parsed.iter().any(|r| r.a != a || r.b != b || !private(r.h)) {
+        return None;
+    }
+    if first.kind.is_none()
+        && parsed.len() == 1
+        && let Jump(target) = &code.get(h.checked_sub(1)?)?.1
+    {
+        let join = *labels.get(target.as_str())?;
+        let var = regs.get(raw(code.get(h + 1)?)?.strip_prefix("move-exception ")?);
+        if join <= h + 3
+            || h <= b + 2
+            || refs(&code, target) != 1
+            || join - h - 3 != h - b - 2
+            || !matches!(&code[join-1].1, Code(s) if s == &format!("throw {var};"))
+            || !same_cleanup(&code[b + 1..h - 1], &code[h + 2..join - 1], &var)
+        {
+            return None;
+        }
+        structure(&mut code[a + 1..b]);
+        code[a].1 = Open("try".into());
+        code[b].1 = Handler("finally".into());
+        blank(&mut code[h - 1..join]);
+        code[join].1 = Close(String::new());
+        return Some(code);
+    }
+    if parsed.len() == 1 && regs.readable && first.kind.is_none() {
+        return detached(code, first, regs);
+    }
+    if parsed.len() < 2 || b + 2 != h {
+        return None;
+    }
+    // Preserve catch priority. Group adjacent types sharing one handler.
+    let mut groups: Vec<(usize, String)> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for r in &parsed {
+        let t = r.kind.as_deref().unwrap_or("Throwable");
+        if seen.contains("java.lang.Exception")
+            || seen.contains("java.lang.Throwable")
+            || seen.contains("Throwable")
+            || !seen.insert(t)
+        {
+            return None;
+        }
+        if let Some((at, types)) = groups.last_mut() {
+            if *at > r.h {
+                return None;
+            }
+            if *at == r.h {
+                if r.kind.is_none() || matches!(t, "java.lang.Exception" | "java.lang.Throwable") {
+                    return None;
+                }
+                types.push_str(" | ");
+                types.push_str(t);
+                continue;
+            }
+        }
+        groups.push((r.h, t.to_owned()))
+    }
+    let join = match &code[b + 1].1 {
+        Jump(t) => Some(*labels.get(t.as_str())?),
+        node if terminal(node) => None,
+        _ => return None,
+    };
+    let end = join.unwrap_or(code.len());
+    if end <= groups.last()?.0 {
+        return None;
+    }
+
+    for (i, (pos, t)) in groups.iter().enumerate() {
+        let stop = groups.get(i + 1).map_or(end, |v| v.0);
+        let moved = raw(code.get(pos + 1)?).and_then(|s| s.strip_prefix("move-exception "));
+        let name = moved.map_or_else(|| "ignored".into(), |r| regs.get(r));
+        let start = pos + 1 + usize::from(moved.is_some());
+        if start >= stop
+            || name == "this"
+            || moved.is_some()
+                && code[end..]
+                    .iter()
+                    .any(|(_, n)| super::simplify::references(n, &name))
+        {
+            return None;
+        }
+        let last = match &code[stop - 1].1 {
+            Jump(to) if join.is_some() && labels.get(to.as_str()) == join.as_ref() => {
+                code[stop - 1].1 = Skip;
+                stop - 1
+            }
+            n if terminal(n) || stop == end && join.is_some() => stop,
+            _ => return None,
+        };
+        if !closed(&code, start, last) {
+            return None;
+        }
+        structure(&mut code[start..last]);
+        code[*pos].1 = Handler(format!("catch ({t} {name})"));
+        if start > pos + 1 {
+            code[pos + 1].1 = Skip
+        }
+    }
+    structure(&mut code[a + 1..b]);
+    code[a].1 = Open("try".into());
+    code[b].1 = Skip;
+    if let Some(j) = join {
+        code[b + 1].1 = Skip;
+        if !private_label(&code[j], &code) {
+            return None;
+        }
+        code[j].1 = Close(String::new())
+    } else {
+        code.push((code.last()?.0, Close(String::new())))
+    }
+    Some(code)
+}
+fn private_label(r: &Row, rows: &[Row]) -> bool {
+    matches!(&r.1,Label(s) if refs(rows,s)==0)
+}
+
+// R8 may protect the monitor-exit itself with a second catch-all and route
+// the handler back through a shared release/throw tail.
+fn monitor(mut code: Vec<Row>, rules: &[Rule], lock: String, regs: &Registers) -> Option<Vec<Row>> {
+    let Rule { a, b, h, .. } = rules[0];
+    if rules.len() > 2 || h + 3 != code.len() {
+        return None;
+    }
+    let ex = regs.get(raw(&code[h + 1])?.strip_prefix("move-exception ")?);
+    let Jump(back) = &code[h + 2].1 else {
+        return None;
+    };
+    let release = label(&code, &format!(":{back}"))?;
+    let exit = format!("monitor-exit {lock}");
+    let lock = regs.get(&lock);
+    if ex == lock
+        || refs(&code, back) != 1
+        || release <= a + 1
+        || release + 3 != h - 1
+        || raw(&code[release + 1]) != Some(&exit)
+        || !matches!(&code[h-1].1,Code(s) if s==&format!("throw {ex};"))
+    {
+        return None;
+    }
+    let stop = if let Some(second) = rules.get(1) {
+        if second.kind.is_some()
+            || second.a != release
+            || second.b != release + 2
+            || second.h != h
+            || b >= release
+            || !private_label(&code[second.b], &code)
+            || raw(&code[b - 1]) != Some(&exit)
+            || !terminal(&code[release - 1].1)
+        {
+            return None;
+        }
+        b
+    } else {
+        if b != release + 2 || !terminal(&code[release - 1].1) {
+            return None;
+        }
+        release
+    };
+    if !closed(&code, a + 1, stop) {
+        return None;
+    }
+    let mut releases = 0;
+    for i in a + 1..stop {
+        if raw(&code[i]) == Some(&exit) {
+            if i + 1 != stop && !matches!(&code[i+1].1,Code(s) if s.starts_with("return")) {
+                return None;
+            }
+            releases += 1;
+        } else if raw(&code[i]).is_some()
+            || matches!(&code[i].1, Code(s) if s.split_whitespace().next() == Some(lock.as_str()))
+            || matches!(&code[i].1, Code(s) if s.starts_with("return") && raw(&code[i-1]) != Some(&exit))
+        {
+            return None;
+        }
+    }
+    if releases == 0 {
+        return None;
+    }
+    code[a - 1].1 = Open(format!("synchronized ({lock})"));
+    code[a].1 = Skip;
+    for row in &mut code[a + 1..stop] {
+        if raw(row) == Some(&exit) {
+            row.1 = Skip
+        }
+    }
+    structure(&mut code[a + 1..stop]);
+    code[stop].1 = Close(String::new());
+    if stop < release {
+        // An earlier guard may skip the monitor and enter its continuation.
+        // Local structuring must not consume a label used by that guard.
+        if closed(&code, stop + 1, release) {
+            structure(&mut code[stop + 1..release]);
+        }
+        blank(&mut code[release..]);
+    } else {
+        blank(&mut code[stop + 1..]);
+    }
+    Some(code)
+}
+
+fn same_cleanup(left: &[Row], right: &[Row], exception: &str) -> bool {
+    !left.is_empty()&&left.len()==right.len()&&left.iter().zip(right).all(|(x,y)|{
+ matches!((&x.1,&y.1),(Code(a),Code(b)) if a == b && !terminal(&x.1) && !super::simplify::mentions(a,exception))
+ })
+}
+
+// The typed handler itself must also be protected by the catch-all.
+// All three paths execute identical cleanup outside their protected ranges.
+fn typed_finally(mut rows: Vec<Row>, rules: &[Rule], regs: &Registers) -> Option<Vec<Row>> {
+    let count = rules.iter().take_while(|r| r.kind.is_some()).count();
+    if count == 0 || rules.len() != 2 * count + 1 || rules[count..].iter().any(|r| r.kind.is_some())
+    {
+        return None;
+    }
+    let Rule {
+        a, b, h: cleanup, ..
+    } = rules[count];
+    let first = rules[0].h;
+    if first <= b + 2
+        || cleanup <= first
+        || !private_label(&rows[cleanup], &rows)
+        || rows[a + 1..b].iter().any(|(_, n)| terminal(n))
+    {
+        return None;
+    }
+    let Jump(to) = &rows[first - 1].1 else {
+        return None;
+    };
+    let join = label(&rows, &format!(":{to}"))?;
+    let thrown = regs.get(raw(rows.get(cleanup + 1)?)?.strip_prefix("move-exception ")?);
+    let normal = &rows[b + 1..first - 1];
+    if join <= cleanup + 3
+        || refs(&rows, to) != count + 1
+        || thrown == "this"
+        || !matches!(&rows[join-1].1,Code(s) if s==&format!("throw {thrown};"))
+        || !same_cleanup(normal, &rows[cleanup + 2..join - 1], &thrown)
+    {
+        return None;
+    }
+    let mut arms = Vec::new();
+    let mut types = std::collections::HashSet::new();
+    for (i, r) in rules[..count].iter().enumerate() {
+        let h = r.h;
+        let kind = r.kind.as_deref()?;
+        let next = rules[i + 1].h;
+        let guard = &rules[count + 1 + i];
+        let (start, end) = (guard.a, guard.b);
+        if r.a != a
+            || r.b != b
+            || guard.h != cleanup
+            || start != h + 2
+            || end <= start + 1
+            || end + 2 >= next
+            || ![h, start, end]
+                .iter()
+                .all(|&j| private_label(&rows[j], &rows))
+            || !closed(&rows, start + 1, end)
+            || types.contains("java.lang.Throwable")
+            || !types.insert(kind)
+            || !matches!(&rows[next-1].1,Jump(j) if j==to)
+        {
+            return None;
+        }
+        let caught = regs.get(raw(&rows[h + 1])?.strip_prefix("move-exception ")?);
+        if caught == "this"
+            || !same_cleanup(normal, &rows[end + 1..next - 1], &caught)
+            || rows[join..]
+                .iter()
+                .any(|(_, n)| super::simplify::references(n, &caught))
+            || rows[start + 1..end].iter().any(|(_, n)| terminal(n))
+        {
+            return None;
+        }
+        arms.push((h, start, end, next, format!("catch ({kind} {caught})")));
+    }
+    structure(&mut rows[a + 1..b]);
+    rows[a].1 = Open("try".into());
+    blank(&mut rows[b..first]);
+    for (h, start, end, next, header) in arms {
+        structure(&mut rows[start + 1..end]);
+        rows[h].1 = Handler(header);
+        blank(&mut rows[h + 1..=start]);
+        if next == cleanup {
+            rows[end].1 = Handler("finally".into());
+        } else {
+            blank(&mut rows[end..next]);
+        }
+    }
+    blank(&mut rows[cleanup - 1..join]);
+    rows[join].1 = Close(String::new());
+    Some(rows)
+}
+// A terminal out-of-line catch cannot fall through into the normal
+// continuation. Move the continuation after the catch, outside the try.
+fn detached(mut code: Vec<Row>, rule: &Rule, regs: &Registers) -> Option<Vec<Row>> {
+    let Rule { a, b, h, .. } = *rule;
+    let kind = rule.kind.as_deref().unwrap_or("Throwable");
+    if h <= b + 1
+        || h + 1 >= code.len()
+        || !terminal(&code[h - 1].1)
+        || !terminal(&code.last()?.1)
+        || !closed(&code, h + 1, code.len())
+        || !closed(&code, b + 1, h)
+        || code
+            .iter()
+            .any(|(_, n)| matches!(n,Raw(s) if !s.starts_with("move-exception ")))
+    {
+        return None;
+    }
+    let moved = raw(&code[h + 1]).and_then(|s| s.strip_prefix("move-exception "));
+    let var = moved
+        .map(|v| regs.get(v))
+        .unwrap_or_else(|| "ignored".into());
+    if var == "this" {
+        return None;
+    }
+    let start = h + 1 + usize::from(moved.is_some());
+    if start >= code.len() || code[start..].iter().any(|r| raw(r).is_some()) {
+        return None;
+    }
+    structure(&mut code[a + 1..b]);
+    // Fold only identical normal and exceptional cleanup. The rest of
+    // the normal continuation stays outside the protected scope.
+    let size = code.len() - start - 1;
+    if rule.kind.is_none()
+        && start > h + 1
+        && b + 1 + size < h
+        && matches!(&code.last()?.1,Code(s) if s==&format!("throw {var};"))
+        && same_cleanup(
+            &code[b + 1..b + 1 + size],
+            &code[start..code.len() - 1],
+            &var,
+        )
+        && closed(&code, b + 1 + size, h)
+    {
+        code[a].1 = Open("try".into());
+        code[b].1 = Handler("finally".into());
+        code.truncate(h);
+        code.insert(b + 1 + size, (code[b].0, Close(String::new())));
+        return Some(code);
+    }
+    structure(&mut code[b + 1..h]);
+    structure(&mut code[start..]);
+    let mut handler = code.split_off(h);
+    let normal = code.split_off(b + 1);
+    code[a].1 = Open("try".into());
+    code[b].1 = Skip;
+    handler[0].1 = Handler(format!("catch ({kind} {var})"));
+    if start > h + 1 {
+        handler[1].1 = Skip
+    }
+    code.extend(handler);
+    code.push((code.last()?.0, Close(String::new())));
+    code.extend(normal);
+    Some(code)
+}
+
+// Kotlin may split a synchronized block around early returns. Every gap
+// must be a non-throwing predicate followed by release and return.
+fn split_monitor(
+    mut code: Vec<Row>,
+    rules: &[Rule],
+    lock: &str,
+    regs: &Registers,
+) -> Option<Vec<Row>> {
+    let Rule { a, h, .. } = rules[0];
+    let last = rules.last()?;
+    let release = last.a;
+    if h + 3 != code.len()
+        || last.b != release + 2
+        || h != last.b + 2
+        || rules.iter().any(|r| r.kind.is_some() || r.h != h)
+        || !private_label(&code[last.b], &code)
+        || !closed(&code, a + 1, release)
+    {
+        return None;
+    }
+    let ex = regs.get(raw(&code[h + 1])?.strip_prefix("move-exception ")?);
+    let exit = format!("monitor-exit {lock}");
+    let name = regs.get(lock);
+    if ex == name
+        || raw(&code[release + 1]) != Some(&exit)
+        || !matches!(&code[h-1].1,Code(s) if s==&format!("throw {ex};"))
+        || !matches!((&code[h+2].1,&code[release].1),(Jump(j),Label(l)) if j==l && refs(&code,l)==1)
+    {
+        return None;
+    }
+    for (i, pair) in rules.windows(2).enumerate() {
+        let (lo, hi, next) = (pair[0].a, pair[0].b, pair[1].a);
+        if next <= hi
+            || !private_label(&code[hi], &code)
+            || code[lo + 1..hi].iter().any(|(_, n)| match n {
+                Code(s) => {
+                    s.starts_with("return") || s.split_whitespace().next() == Some(name.as_str())
+                }
+                Skip => false,
+                _ => true,
+            })
+        {
+            return None;
+        }
+        if i + 2 == rules.len() {
+            if next != hi + 3 {
+                return None;
+            }
+        } else if next != hi + 4
+            || !matches!((&code[hi+1].1,&code[next].1),(Branch{target,..},Label(l)) if target==l && refs(&code,l)==1)
+        {
+            return None;
+        }
+        if raw(&code[next - 2]) != Some(&exit)
+            || !matches!(&code[next-1].1,Code(s) if s.starts_with("return"))
+        {
+            return None;
+        }
+        code[hi].1 = Skip;
+        code[next - 2].1 = Skip;
+    }
+    code[a - 1].1 = Open(format!("synchronized ({name})"));
+    code[a].1 = Skip;
+    structure(&mut code[a + 1..release]);
+    code[release].1 = Close(String::new());
+    code.truncate(release + 1);
+    Some(code)
+}
+
+// Fold the innermost closed handler first. A normal join is private to
+// this region. Leave overlapping ranges and shared handlers untouched.
+fn hierarchy(rows: &[Row], regs: &Registers, depth: usize) -> Option<Vec<Row>> {
+    if depth >= 12 {
+        return None;
+    }
+    let mut code = vec![];
+    let mut directives = vec![];
+    for row in rows {
+        if raw(row).is_some_and(|s| s.starts_with(".catch")) {
+            directives.push(row.clone())
+        } else {
+            code.push(row.clone())
+        }
+    }
+    if !(2..=24).contains(&directives.len()) {
+        return None;
+    }
+    let mut ranges = vec![];
+    for row in &directives {
+        let (_, tail) = raw(row)?.split_once('{')?;
+        let (span, handler) = tail.split_once('}')?;
+        let (left, right) = span.split_once("..")?;
+        ranges.push((
+            label(&code, left.trim())?,
+            label(&code, right.trim())?,
+            label(&code, handler.trim())?,
+        ));
+    }
+    for (k, &(a, b, h)) in ranges.iter().enumerate() {
+        if a >= b || b >= h {
+            continue;
+        }
+        let Some((_, Jump(target))) = code.get(h - 1) else {
+            continue;
+        };
+        let Some(end) = label(&code, &format!(":{target}")) else {
+            continue;
+        };
+        if end <= h || !closed(&code, a, end + 1) || refs(&code, target) != 1 {
+            continue;
+        }
+        if ranges.iter().enumerate().any(|(i, &(x, y, z))| {
+            i != k
+                && ((a..=end).contains(&x)
+                    || (a..=end).contains(&y)
+                    || (a..=end).contains(&z)
+                    || (x < a && y > end && z < end))
+        }) {
+            continue;
+        }
+        if let Some(reg) = code
+            .get(h + 1)
+            .and_then(raw)
+            .and_then(|s| s.strip_prefix("move-exception "))
+        {
+            let var = regs.get(reg);
+            if code[end + 1..]
+                .iter()
+                .any(|(_, n)| super::simplify::references(n, &var))
+            {
+                continue;
+            }
+        }
+        let mut inner = code[a..=end].to_vec();
+        inner.push(directives[k].clone());
+        let folded = if recover(&mut inner, regs).is_some() {
+            inner
+        } else if let Some(r) = regions(&inner, regs) {
+            r
+        } else {
+            continue;
+        };
+        if folded
+            .iter()
+            .any(|row| raw(row).is_some_and(|s| s.starts_with(".catch")))
+        {
+            continue;
+        }
+        let mut next = code.clone();
+        next.splice(a..=end, folded);
+        next.extend(
+            directives
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != k)
+                .map(|(_, d)| d.clone()),
+        );
+        if recover(&mut next, regs).is_some() {
+            return Some(next);
+        }
+        return regions(&next, regs).or_else(|| hierarchy(&next, regs, depth + 1));
+    }
+    None
 }

@@ -34,11 +34,11 @@ pub(super) fn inferred(op: &str) -> Option<String> {
     };
     (descriptor != "V").then(|| ty(descriptor))
 }
-fn local(s: &str) -> bool {
+pub(super) fn local(s: &str) -> bool {
     s.strip_prefix('v')
         .is_some_and(|n| n.parse::<u16>().is_ok())
 }
-fn mentions(text: &str, key: &str) -> bool {
+pub(super) fn mentions(text: &str, key: &str) -> bool {
     text.split(|c: char| c != '_' && c != '$' && !c.is_alphanumeric())
         .any(|v| v == key)
 }
@@ -81,7 +81,7 @@ fn returns(rows: &mut [Row]) {
     }
 }
 
-fn references(node: &Node, key: &str) -> bool {
+pub(super) fn references(node: &Node, key: &str) -> bool {
     match node {
         Code(s) | Open(s) | Handler(s) | Close(s) | Raw(s) | Dispatch(s) => mentions(s, key),
         Branch { test, .. } => mentions(test, key),
@@ -89,7 +89,17 @@ fn references(node: &Node, key: &str) -> bool {
     }
 }
 
-fn counted(rows: &mut [Row]) {
+fn integer(s: &str) -> Option<i32> {
+    let s = s.trim_end_matches(';');
+    if let Some(hex) = s.strip_prefix("0x") {
+        i32::from_str_radix(hex, 16).ok()
+    } else if let Some(hex) = s.strip_prefix("-0x") {
+        i32::from_str_radix(hex, 16).ok()?.checked_neg()
+    } else {
+        s.parse().ok()
+    }
+}
+fn counted(rows: &mut [Row], regs: &Registers) {
     let mut stack = Vec::new();
     for end in 0..rows.len() {
         match &rows[end].1 {
@@ -124,25 +134,34 @@ fn counted(rows: &mut [Row]) {
         let Some((key, initial)) = init.split_once(" = ") else {
             continue;
         };
-        if !local(key)
-            || initial.trim_end_matches(';').parse::<i32>().is_err()
-            || !mentions(cond, key)
-        {
+        if !local(key) || integer(initial).is_none() || !mentions(cond, key) {
             continue;
         }
-        let step = if update == &format!("{key} = {key} + 1;") {
-            "++"
-        } else if update == &format!("{key} = {key} - 1;")
-            || update == &format!("{key} = {key} + -1;")
-        {
-            "--"
-        } else {
+        let Some(step) = update
+            .strip_prefix(key)
+            .and_then(|s| s.strip_prefix(" = "))
+            .and_then(|s| s.strip_prefix(key))
+            .and_then(|s| {
+                s.strip_prefix(" + ")
+                    .and_then(integer)
+                    .or_else(|| s.strip_prefix(" - ").and_then(integer)?.checked_neg())
+            })
+        else {
             continue;
         };
-        if rows[start + 1..end - 2]
-            .iter()
-            .any(|(_, n)| !matches!(n, Code(_) | Skip))
-        {
+        let step = match step {
+            0 => continue,
+            1 => "++".to_string(),
+            -1 => "--".to_string(),
+            n if n > 0 => format!(" += {n}"),
+            n => format!(" -= {}", n.unsigned_abs()),
+        };
+        if rows[start + 1..end - 2].iter().any(|(_, n)| {
+            !matches!(n, Code(_) | Skip | Else)
+                && !matches!(n, Open(h) if h.starts_with("if ("))
+                && !matches!(n, Close(s) if s.is_empty())
+                || matches!(n, Code(s) if s.ends_with("continue;"))
+        }) {
             continue;
         }
         let scoped = !rows[..start - 2]
@@ -151,29 +170,35 @@ fn counted(rows: &mut [Row]) {
             .any(|(_, n)| references(n, key));
         let declaration = if scoped { "int " } else { "" };
         let head = format!("for ({declaration}{init} {cond}; {key}{step})");
+        let key = key.to_owned();
         rows[start - 2].1 = Skip;
+        let name = "index";
+        let rename = scoped
+            && !regs.names.values().any(|v| v == name)
+            && !rows.iter().any(|(_, n)| references(n, name));
         rows[start].1 = Open(head);
+        if rename {
+            let names = BTreeMap::from([(key, name.to_owned())]);
+            for (_, node) in &mut rows[start..end - 2] {
+                if let Open(s) | Code(s) = node {
+                    *s = super::values::rename(s, &names)
+                }
+            }
+        }
         rows[end - 2].1 = Skip;
     }
 }
 
-pub(super) fn apply(rows: &mut [Row], regs: &Registers, ops: &[Line]) {
+pub(super) fn apply(
+    rows: &mut [Row],
+    regs: &Registers,
+    ops: &[Line],
+    mut hints: BTreeMap<usize, String>,
+) {
     returns(rows);
-    counted(rows);
-    // Only declare locals with one assignment, before any branch. A DEX
-    // register can hold unrelated types at different program points.
-    let mut once = BTreeSet::new();
-    let mut reused = BTreeSet::new();
-    for (_, node) in rows.iter() {
-        if let Code(s) = node
-            && let Some((key, _)) = s.split_once(" = ")
-            && !once.insert(key.to_owned())
-        {
-            reused.insert(key.to_owned());
-        }
-    }
+    counted(rows, regs);
     let mut int_accumulators = BTreeSet::new();
-    let mut hints = BTreeMap::new();
+
     for &(n, s) in ops {
         if let Some((op, args)) = s.split_once(' ')
             && op.ends_with("-int/2addr")
@@ -185,6 +210,23 @@ pub(super) fn apply(rows: &mut [Row], regs: &Registers, ops: &[Line]) {
             && t != "void"
         {
             hints.insert(n, t);
+        }
+    }
+    if rows.len() <= 4096 {
+        kotlin_checks(rows);
+        propagate(rows, regs, &mut hints);
+        ternaries(rows, &mut hints);
+    }
+    // Only declare locals with one assignment, before any branch. A DEX
+    // register can hold unrelated types at different program points.
+    let mut once = BTreeSet::new();
+    let mut reused = BTreeSet::new();
+    for (_, node) in rows.iter() {
+        if let Code(s) = node
+            && let Some((key, _)) = s.split_once(" = ")
+            && !once.insert(key.to_owned())
+        {
+            reused.insert(key.to_owned());
         }
     }
     super::values::split(rows, regs, &hints);
@@ -217,6 +259,149 @@ pub(super) fn apply(rows: &mut [Row], regs: &Registers, ops: &[Line]) {
             .filter(|v| !v.is_empty())
         {
             seen.insert(token.to_owned());
+        }
+    }
+}
+
+// Only collapse a diamond whose two paths contain one assignment to the
+// same synthetic local. Keep debug-named writes visible to the reader.
+fn ternaries(rows: &mut [Row], hints: &mut BTreeMap<usize, String>) {
+    let mut stack = Vec::new();
+    for end in 0..rows.len() {
+        match &rows[end].1 {
+            Open(_) => {
+                stack.push(end);
+                continue;
+            }
+            Close(s) if s.is_empty() => {}
+            Close(_) => {
+                stack.pop();
+                continue;
+            }
+            _ => continue,
+        }
+        let Some(i) = stack.pop() else { continue };
+        let Open(head) = &rows[i].1 else { continue };
+        let Some(test) = head.strip_prefix("if (").and_then(|s| s.strip_suffix(')')) else {
+            continue;
+        };
+        let mut active = rows[i + 1..end].iter().filter(|(_, n)| !matches!(n, Skip));
+        let (Some((left, Code(a))), Some((_, Else)), Some((right, Code(b))), None) =
+            (active.next(), active.next(), active.next(), active.next())
+        else {
+            continue;
+        };
+        let (Some((k, x)), Some((l, y))) = (
+            a.strip_suffix(';').and_then(|s| s.split_once(" = ")),
+            b.strip_suffix(';').and_then(|s| s.split_once(" = ")),
+        ) else {
+            continue;
+        };
+        if k != l
+            || !local(k)
+            || x.contains(" ? ")
+            || y.contains(" ? ")
+            || test.len() + x.len() + y.len() > 512
+        {
+            continue;
+        }
+        let text = format!("{k} = ({test}) ? {x} : {y};");
+        if let Some(t) = hints.get(left)
+            && Some(t) == hints.get(right)
+        {
+            hints.insert(rows[i].0, t.clone());
+        }
+        rows[i].1 = Code(text);
+        for (_, node) in &mut rows[i + 1..=end] {
+            *node = Skip
+        }
+    }
+}
+
+// Propagate only along the straight-line prefix. A label, a compound
+// write or an unknown instruction invalidates our assumptions.
+fn propagate(rows: &[Row], regs: &Registers, hints: &mut BTreeMap<usize, String>) {
+    let mut known = regs.types.clone();
+    for (line, node) in rows {
+        if matches!(node, Skip) {
+            continue;
+        }
+        let Code(s) = node else { break };
+        let Some((dst, rhs)) = s.strip_suffix(';').and_then(|s| s.split_once(" = ")) else {
+            break;
+        };
+        if !local(dst) && !regs.names.values().any(|v| v == dst) {
+            continue;
+        }
+        let allocation = rhs
+            .strip_prefix("new ")
+            .and_then(|s| s.split_once('('))
+            .map(|(name, _)| name.to_owned())
+            .filter(|s| !s.contains('['));
+        let inferred = allocation
+            .or_else(|| hints.get(line).cloned())
+            .or_else(|| known.get(rhs).cloned())
+            .or_else(|| {
+                let (arr, index) = rhs.split_once('[')?;
+                if !index.ends_with(']') || index.contains('[') {
+                    return None;
+                }
+                Some(known.get(arr)?.strip_suffix("[]")?.to_string())
+            });
+        if let Some(t) = inferred {
+            hints.insert(*line, t.clone());
+            known.insert(dst.to_owned(), t);
+        } else {
+            known.remove(dst);
+        }
+    }
+}
+
+// Kotlin frequently materializes a source name in a short-lived register.
+// Keep the exact check (including its exception type) and inline only the
+// string literal when no later instruction can observe that register.
+fn kotlin_checks(rows: &mut [Row]) {
+    for i in 1..rows.len() {
+        let (Code(load), Code(call)) = (&rows[i - 1].1, &rows[i].1) else {
+            continue;
+        };
+        if !call.starts_with("Intrinsics.check") {
+            continue;
+        }
+        let Some((tmp, literal)) = load.strip_suffix(';').and_then(|s| s.split_once(" = ")) else {
+            continue;
+        };
+        if !local(tmp) || !literal.starts_with('"') || !literal.ends_with('"') {
+            continue;
+        }
+        let Some(prefix) = call.strip_suffix(&format!(", {tmp});")) else {
+            continue;
+        };
+        if mentions(prefix, tmp) {
+            continue;
+        }
+        let dead = rows[i + 1..]
+            .iter()
+            .find_map(|(_, n)| match n {
+                Code(s)
+                    if s.split_once(" = ")
+                        .is_some_and(|(dst, rhs)| dst == tmp && !mentions(rhs, tmp)) =>
+                {
+                    Some(true)
+                }
+                Code(s) if mentions(s, tmp) => Some(false),
+                Code(s)
+                    if s == "return;" || s.starts_with("return ") || s.starts_with("throw ") =>
+                {
+                    Some(true)
+                }
+                Code(_) | Skip => None,
+                _ => Some(false),
+            })
+            .unwrap_or(true);
+        if dead {
+            rows[i].1 = Code(format!("{prefix}, {literal});"));
+            rows[i - 1].1 = Skip;
         }
     }
 }

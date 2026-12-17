@@ -11,6 +11,16 @@ PulseDEX powers DEX workflows originally developed for
 [PulseAPK-Core](https://github.com/deemoun/PulseAPK-Core), a desktop toolkit for Android APKs.
 You can use this repository independently.
 
+## PulseDEX 1.1.0 release candidate
+
+The default Java-like view now recovers more structured control flow and
+simplifies expressions. Use the new method reports to locate remaining
+Smali instructions and jumps. [Review the upgrade notes](https://github.com/deemoun/pulse-dex/blob/main/CHANGELOG.md).
+
+The registry commands below install the latest published 1.x release.
+To try this checkout before publication, run `cargo build --release --locked`
+or use a local path dependency.
+
 ## Installation
 
 ### Rust library
@@ -37,9 +47,8 @@ pulse-dex --help
 
 ### Prebuilt CLI
 
-Open [GitHub Releases](https://github.com/deemoun/pulse-dex/releases) and
-choose the archive for your operating system and processor. Compare its
-SHA-256 digest with the entry in `SHA256SUMS` before extracting it.
+When binaries are available, open [GitHub Releases](https://github.com/deemoun/pulse-dex/releases) and
+choose the archive for your operating system and processor. If the release provides `SHA256SUMS`, verify the archive before extracting it.
 
 | System | Archive suffix | After extraction |
 | --- | --- | --- |
@@ -69,13 +78,13 @@ pulse-dex index app.apk classes.txt
 pulse-dex java:0 app.apk First.java
 ```
 
-## Rust API · 1.0.1
+## Rust API · 1.1.0
 
 Alternatively, add the dependency directly to your Cargo.toml.
 
 ```toml
 [dependencies]
-pulse-dex = "1.0"
+pulse-dex = "1.1"
 ```
 
 ### Compatibility in 1.x
@@ -123,29 +132,50 @@ no matching output line. The unsupported list contains one-based Smali line
 numbers retained as comments. Job::java_views streams classes in index order
 with progress and cancellation. Standalone DEX works without default features.
 
-The renderer produces read-only pseudocode. Its SSA pass tracks register
-definitions through branches, loops, switch targets and exception edges.
-At joins it uses phi values to recover boolean and reference tests when
-the incoming types agree. It can combine adjacent conditions with && or ||.
-The analysis skips unsupported instructions and methods above its work
-budget. It does not infer every Java type or reconstruct source code exactly. It translates signatures,
-fields, register expressions, common calls, arrays and straightforward
-if/else and loop patterns. Simple counted loops become for statements.
-Type hints come from instruction operands and return signatures. Adjacent
-assignments feeding a return may collapse into one expression. Debug names
-take precedence over names inferred from Kotlin parameter checks.
-When a parameter register changes to a known reference type in a simple
-block, the view can introduce a separate local and render null checks.
-Shared return targets can become early returns. See the
-[readability comparison](benchmarks/java/README.md) for examples and limits.
-Registers
-can change type, and numeric zero may represent null or false. Switches
-keep their explicit targets. Complex control flow can retain labels and
-jumps. The renderer recognizes single and strictly nested pairs of try/catch blocks, duplicate cleanup
-with a rethrow for finally, and matching monitor exits for synchronized
-blocks. Multiple handlers, overlapping ranges and ambiguous cleanup can
-remain as Smali comments. Debug directives and annotations are omitted. Check the original
-Smali for exact behavior and make edits there.
+### Choose a rendering style
+
+`JavaStyle::Readable` is the default. It shortens unambiguous type names,
+infers local names and recovers common loops, switch cases, boolean
+expressions, Kotlin calls and exception handlers. For example, an iterator
+loop with adjacent field reads can render as
+
+```java
+for (demo.Entry item : arg0.b) {
+    this.a.g.add(item.d);
+}
+```
+
+`JavaStyle::Conservative` skips optional rewrites. Both styles use the
+1.1 renderer. Neither guarantees compilable source or identical output
+to an earlier version. Compare the original Smali before editing.
+
+```rust
+use pulse_dex::{DexFile, JavaStyle, Result};
+
+fn inspect(dex: &DexFile, index: usize) -> Result<()> {
+    let view = dex.java_at_with_style(index, JavaStyle::Conservative)?;
+    for method in view.method_reports() {
+        if method.jumps > 0 || method.unsupported > 0 {
+            println!("{} at Smali line {} ({} jumps, {} retained instructions)",
+                method.signature, method.smali_line, method.jumps, method.unsupported);
+        }
+    }
+    Ok(())
+}
+```
+
+The same method is available on `ApkFile` and `ApkBrowser`. Use
+`java_view_with_style` for standalone Smali or `Job::java_views_with_style`
+for an ordered stream. A DEX provides class hierarchy information that a
+standalone snippet may lack. Use `smali_line` and `java_line` to navigate
+between views. Lines may merge or move when a catch block is reconstructed.
+
+The renderer uses a control-flow graph and method-wide SSA to track register
+values across branches. Analysis has size and work limits. Ambiguous paths
+can retain labels, jumps or Smali comments. A method with zero reported
+jumps and unsupported instructions can still differ from the original.
+
+[Compare Java export time, memory and output patterns](https://github.com/deemoun/pulse-dex/blob/main/benchmarks/java/README.md).
 
 ### Navigate a DEX or multidex APK
 
@@ -331,7 +361,7 @@ archive helpers. It is independent of the high-level APK reader.
 
 ```toml
 [dependencies]
-pulse-dex = { version = "1.0", default-features = false, features = ["apk"] }
+pulse-dex = { version = "1.1", default-features = false, features = ["apk"] }
 ```
 
 ### Browse an APK directly

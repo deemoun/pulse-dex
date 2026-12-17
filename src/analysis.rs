@@ -198,6 +198,16 @@ impl Job<'_> {
         phase: Phase,
         mut process: impl FnMut(&str, usize, Vec<SmaliClass>) -> Result<()>,
     ) -> Result<()> {
+        self.batches_with_dex(path, phase, |name, base, classes, _| {
+            process(name, base, classes)
+        })
+    }
+    pub(crate) fn batches_with_dex(
+        &mut self,
+        path: &Path,
+        phase: Phase,
+        mut process: impl FnMut(&str, usize, Vec<SmaliClass>, &DexFile) -> Result<()>,
+    ) -> Result<()> {
         let mut global = 0;
         self.visit(path, |job, name, bytes| {
             job.check()?;
@@ -209,7 +219,7 @@ impl Job<'_> {
                 let classes = batch?;
                 job.check()?;
                 let n = classes.len();
-                process(name, global, classes)?;
+                process(name, global, classes, &dex)?;
                 done += n;
                 global += n;
                 job.event(phase, name, done, total)?;

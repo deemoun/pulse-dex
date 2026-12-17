@@ -153,10 +153,14 @@ impl ApkFile {
 
     /// Disassemble the class at a zero-based APK-wide index.
     pub fn smali_at(&self, index: usize) -> Result<String> {
+        let (dex, local) = self.dex_at(index)?;
+        dex.smali_at(local)
+    }
+    pub(crate) fn dex_at(&self, index: usize) -> Result<(&DexFile, usize)> {
         let mut local = index;
         for file in &self.files {
             if local < file.dex.classes().len() {
-                return file.dex.smali_at(local);
+                return Ok((&file.dex, local));
             }
             local -= file.dex.classes().len();
         }
@@ -366,11 +370,18 @@ impl<R: Read + Seek> ApkBrowser<R> {
 
     /// Render one class, reusing the last parsed DEX when possible.
     pub fn smali_at(&mut self, index: usize) -> Result<String> {
+        self.render(index, DexFile::smali_at)
+    }
+    pub(crate) fn render<T>(
+        &mut self,
+        index: usize,
+        render: impl FnOnce(&DexFile, usize) -> Result<T>,
+    ) -> Result<T> {
         let (slot, local) = self.position(index)?;
         if let Some((key, dex)) = &self.cached
             && *key == slot
         {
-            return dex.smali_at(local);
+            return render(dex, local);
         }
         self.clear_cache();
         let entry = &self.entries[slot];
@@ -381,7 +392,7 @@ impl<R: Read + Seek> ApkBrowser<R> {
         if dex.classes() != entry.names {
             return Err(Error::Apk(format!("Class index changed in {}", entry.name)));
         }
-        let text = dex.smali_at(local)?;
+        let text = render(&dex, local)?;
         self.cached = Some((slot, dex));
         Ok(text)
     }

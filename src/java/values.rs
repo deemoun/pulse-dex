@@ -8,7 +8,7 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn keyword(s: &str) -> bool {
-    "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null var yield record sealed permits".split_whitespace().any(|k|k==s)
+    "abstract _ assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null var yield record sealed permits".split_whitespace().any(|k|k==s)
 }
 fn ident(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$')
@@ -21,7 +21,7 @@ fn reference(t: &str) -> bool {
 }
 
 // Keep literals, qualified member names and method names intact.
-fn rename(text: &str, aliases: &BTreeMap<String, String>) -> String {
+pub(super) fn rename(text: &str, aliases: &BTreeMap<String, String>) -> String {
     if aliases.is_empty() {
         return text.into();
     }

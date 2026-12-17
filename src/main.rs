@@ -292,12 +292,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("java") => {
             fs::create_dir(dest)?;
             let (mut classes, mut mixed, mut retained) = (0, 0, 0);
-            pulse_dex::Job::default().java_views(src, |_, index, _, view| {
-                let path = dest.join(format!("{index:06}.java"));
-                fs::File::create_new(path)?.write_all(view.text.as_bytes())?;
-                classes += 1;
-                mixed += usize::from(!view.unsupported.is_empty());
-                retained += view.unsupported.len();
+            // Overlap ordered disk writes with the next parallel render batch.
+            std::thread::scope(|scope| -> Result<(), Box<dyn std::error::Error>> {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, String)>(64);
+                let writer = scope.spawn(move || -> std::io::Result<()> {
+                    for (index, text) in rx {
+                        let path = dest.join(format!("{index:06}.java"));
+                        fs::File::create_new(path)?.write_all(text.as_bytes())?;
+                    }
+                    Ok(())
+                });
+                let result = pulse_dex::Job::default().java_views(src, |_, index, _, view| {
+                    tx.send((index, view.text))
+                        .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+                    classes += 1;
+                    mixed += usize::from(!view.unsupported.is_empty());
+                    retained += view.unsupported.len();
+                    Ok(())
+                });
+                drop(tx);
+                writer
+                    .join()
+                    .map_err(|_| std::io::Error::other("Java writer panicked"))??;
+                result?;
                 Ok(())
             })?;
             eprintln!("{classes} classes, {retained} retained Smali lines in {mixed} classes");
@@ -317,13 +334,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(action) if action.starts_with("java:") || action.starts_with("show:") => {
             let index = action[5..].parse()?;
-            let smali = if apk {
-                ApkFile::smali_at_path(src, index)?
-            } else {
-                DexFile::open(src)?.smali_at(index)?
-            };
             let source = if action.starts_with("java:") {
-                let view = pulse_dex::java_view(&smali)?;
+                let view = if apk {
+                    pulse_dex::ApkBrowser::open(src)?.java_at(index)?
+                } else {
+                    DexFile::open(src)?.java_at(index)?
+                };
                 if !view.unsupported.is_empty() {
                     eprintln!(
                         "{} Smali lines retained as comments",
@@ -331,8 +347,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 view.text
+            } else if apk {
+                ApkFile::smali_at_path(src, index)?
             } else {
-                smali
+                DexFile::open(src)?.smali_at(index)?
             };
             fs::File::create_new(dest)?.write_all(source.as_bytes())?;
         }
