@@ -1,6 +1,6 @@
 # PulseDEX changelog
 
-## 1.1.0 — Unreleased
+## [1.1.0](https://github.com/deemoun/pulse-dex/releases/tag/v1.1.0) — 2026-12-17
 
 ### Java-like view
 

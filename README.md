@@ -11,15 +11,14 @@ PulseDEX powers DEX workflows originally developed for
 [PulseAPK-Core](https://github.com/deemoun/PulseAPK-Core), a desktop toolkit for Android APKs.
 You can use this repository independently.
 
-## PulseDEX 1.1.0 release candidate
+## PulseDEX 1.1.0
 
 The default Java-like view now recovers more structured control flow and
 simplifies expressions. Use the new method reports to locate remaining
 Smali instructions and jumps. [Review the upgrade notes](https://github.com/deemoun/pulse-dex/blob/main/CHANGELOG.md).
 
-The registry commands below install the latest published 1.x release.
-To try this checkout before publication, run `cargo build --release --locked`
-or use a local path dependency.
+[Download the CLI and checksums](https://github.com/deemoun/pulse-dex/releases/tag/v1.1.0)
+or [use the Rust crate](https://crates.io/crates/pulse-dex/1.1.0).
 
 ## Installation
 
@@ -47,7 +46,7 @@ pulse-dex --help
 
 ### Prebuilt CLI
 
-When binaries are available, open [GitHub Releases](https://github.com/deemoun/pulse-dex/releases) and
+Open [GitHub Releases](https://github.com/deemoun/pulse-dex/releases) and
 choose the archive for your operating system and processor. If the release provides `SHA256SUMS`, verify the archive before extracting it.
 
 | System | Archive suffix | After extraction |

@@ -33,7 +33,7 @@ mapping API for navigation. Conservative mode does not reproduce 1.0.1
 verbatim. The Java-like view is for inspection. Check the underlying
 Smali before editing or rebuilding.
 
-Rust 1.89 or newer is required. Once the crate is available, use
+Rust 1.89 or newer is required. Use
 `cargo add pulse-dex@1.1.0` for the library or
 `cargo install pulse-dex --version 1.1.0 --locked` for the CLI.
 
