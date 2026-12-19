@@ -108,10 +108,21 @@ impl Job<'_> {
         src: impl AsRef<std::path::Path>,
         dest: impl AsRef<std::path::Path>,
     ) -> Result<()> {
+        self.build_with_mode(options, src, dest, crate::BuildMode::default())
+    }
+
+    /// Like [Self::build], selecting the assembly strategy per Smali directory.
+    pub fn build_with_mode(
+        &mut self,
+        options: &crate::BuildOptions,
+        src: impl AsRef<std::path::Path>,
+        dest: impl AsRef<std::path::Path>,
+        mode: crate::BuildMode,
+    ) -> Result<()> {
         use std::io::Write;
         self.event(Phase::Build, "Start", 0, 5)?;
         let mut done = 0;
-        let bytes = options.folder_bytes(src.as_ref(), |phase| {
+        let bytes = options.folder_bytes(src.as_ref(), mode, |phase| {
             done += 1;
             self.event(Phase::Build, phase, done, 5)
         })?;

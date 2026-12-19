@@ -627,9 +627,11 @@ fn monitor(mut code: Vec<Row>, rules: &[Rule], lock: String, regs: &Registers) -
 }
 
 fn same_cleanup(left: &[Row], right: &[Row], exception: &str) -> bool {
-    !left.is_empty()&&left.len()==right.len()&&left.iter().zip(right).all(|(x,y)|{
- matches!((&x.1,&y.1),(Code(a),Code(b)) if a == b && !terminal(&x.1) && !super::simplify::mentions(a,exception))
- })
+    let mut left = left.iter().filter(|r| !matches!(r.1, Skip)).peekable();
+    let mut right = right.iter().filter(|r| !matches!(r.1, Skip));
+    left.peek().is_some() && left.all(|x|{
+        matches!((&x.1,right.next()),(Code(a),Some((_,Code(b)))) if a == b && !terminal(&x.1) && !super::simplify::mentions(a,exception))
+    }) && right.next().is_none()
 }
 
 // The typed handler itself must also be protected by the catch-all.

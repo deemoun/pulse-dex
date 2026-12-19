@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use pulse_dex::{
-    AndroidManifest, AndroidResources, ApkFile, ApkSigner, BuildOptions, DexFile,
+    AndroidManifest, AndroidResources, ApkFile, ApkSigner, BuildMode, BuildOptions, DexFile,
     decode_with_progress, verify_apk,
 };
 use std::{
@@ -16,12 +16,12 @@ const USAGE: &str = "pulse-dex commands:
   diff OLD NEW
   search INPUT class|method|string|line QUERY
   decode INPUT DIR
-  build DIR FILE.dex
+  build DIR FILE.dex [--mode fast|balanced|low-memory]
   index INPUT LIST
   show:N INPUT FILE.smali
   java:N INPUT FILE.java
   java INPUT NEW_DIR
-  repack INPUT.apk DIR OUTPUT.apk KEY.pem|--debug
+  repack INPUT.apk DIR OUTPUT.apk KEY.pem|--debug [--mode fast|balanced|low-memory]
   sign INPUT.apk OUTPUT.apk KEY.pem|--debug
   resources INPUT.apk
   strings INPUT.apk [NAME]
@@ -32,10 +32,24 @@ const USAGE: &str = "pulse-dex commands:
 INPUT accepts .dex or .apk. --debug creates a new temporary key on each invocation.";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args_os().collect();
+    let mut args: Vec<_> = env::args_os().collect();
     if matches!(&args[1..], [flag] if flag == "-V" || flag == "--version") {
         println!("pulse-dex {}", pulse_dex::VERSION);
         return Ok(());
+    }
+    let mut mode = BuildMode::default();
+    let expected = match args.get(1).and_then(|s| s.to_str()) {
+        Some("build") => 6,
+        Some("repack") => 8,
+        _ => 0,
+    };
+    if args.len() == expected && expected > 0 {
+        let idx = if args[2] == "--mode" { 2 } else { expected - 2 };
+        if args[idx] != "--mode" {
+            return Err(USAGE.into());
+        }
+        mode = args[idx + 1].to_str().ok_or(USAGE)?.parse()?;
+        args.drain(idx..idx + 2);
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -179,7 +193,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         (Some("repack"), [_, input, dir, output, key]) => {
-            signer(key)?.rebuild(input, dir, output)?;
+            signer(key)?.rebuild_with_mode(input, dir, output, mode)?;
             return Ok(());
         }
         (Some("sign"), [_, input, output, key]) => {
@@ -359,7 +373,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             strict: env::var_os("PULSE_DEX_STRICT").is_some(),
             ..Default::default()
         }
-        .build_with_progress(src, dest, report)?,
+        .build_with_mode_and_progress(src, dest, mode, report)?,
         _ => return Err("Unknown action".into()),
     }
     for (phase, total) in totals {

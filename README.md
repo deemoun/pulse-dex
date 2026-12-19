@@ -11,7 +11,14 @@ PulseDEX powers DEX workflows originally developed for
 [PulseAPK-Core](https://github.com/deemoun/PulseAPK-Core), a desktop toolkit for Android APKs.
 You can use this repository independently.
 
-## PulseDEX 1.1.0
+## PulseDEX 1.2.0 · local release candidate
+
+This checkout imports Apktool Smali folders and public IDs, checks generated
+DEX files, and supports automatic multidex partitioning. The Java viewer
+also recovers additional loops and simplifies jumps to return statements.
+[Changes and limitations](CHANGELOG.md)
+
+### Latest published version · 1.1.0
 
 The default Java-like view now recovers more structured control flow and
 simplifies expressions. Use the new method reports to locate remaining
@@ -77,7 +84,7 @@ pulse-dex index app.apk classes.txt
 pulse-dex java:0 app.apk First.java
 ```
 
-## Rust API · 1.1.0
+## Rust API
 
 Alternatively, add the dependency directly to your Cargo.toml.
 
@@ -95,6 +102,71 @@ the linked version or `pulse-dex --version` to check an installed CLI.
 
 Java-like pseudocode, diagnostic wording and progress messages can change
 as the renderer and analysis improve. Use the typed Rust API for integration.
+
+### New in the 1.2.0 checkout
+
+Run the example from the repository with a fresh destination.
+
+```sh
+cargo run --release --example apktool-folder -- decoded output org.example.app
+```
+
+`ApktoolFolder::open` reads a directory containing `apktool.yml` and
+`smali`, `smali_classes2` or original DEX files. It uses the marker for
+format detection. Numeric `sdkInfo.minSdkVersion` values of 24 and above
+establish a DEX 037 floor for Smali shards unless a version is specified.
+This keeps static interface calls valid even across DEX boundaries. Complete
+manifest and compression settings remain the caller's responsibility.
+The optional package argument writes `ids.txt` for AAPT2 `--stable-ids`
+from `res/values/public.xml`. Use the original APK package.
+This example assembles bytecode only. Android resource compilation and
+final APK packaging are separate operations.
+
+### Directory build modes
+
+| Rust | CLI | When to use |
+| --- | --- | --- |
+| `BuildMode::Fast` | `fast` | Parse once and retain all method bodies when RAM is plentiful. |
+| `BuildMode::Balanced` | `balanced` | Default. Use Fast below 96 MiB per Smali directory and two passes at or above it. |
+| `BuildMode::LowMemory` | `low-memory` | Always reparse a text snapshot in batches. Use smaller batches for indexing. |
+
+```sh
+pulse-dex build decoded/smali classes.dex --mode low-memory
+pulse-dex repack original.apk decoded signed.apk --debug --mode balanced
+```
+
+```rust,no_run
+use pulse_dex::{BuildMode, BuildOptions};
+
+BuildOptions::default().build_with_mode(
+    "decoded/smali", "classes.dex", BuildMode::Fast,
+)?;
+# Ok::<(), pulse_dex::Error>(())
+```
+
+The threshold counts the bytes of Smali source files for one DEX group.
+It is not a hard RSS limit. Both two-pass paths retain text, metadata
+and reference pools. Oversized Apktool groups can require extra passes
+for multidex planning. All modes perform the same output validation.
+
+Use `build_with_mode_and_progress` for callbacks, `Job::build_with_mode`
+for cancellation, or `build_with_mode` on an `ApktoolFolder`. The signing
+and incremental rebuild APIs expose `rebuild_with_mode`. Existing callers
+use Balanced automatically. In-memory assembly is unchanged.
+See the [mode comparison on twelve APKs](benchmarks/java/build-modes-1.2.0.md).
+
+### Multidex and verification
+
+- `BuildOptions::assemble_multidex` packs inheritance families and returns
+  ordered DEX byte buffers. Use `assemble_with_limit` for a smaller budget.
+  A family that cannot fit returns an error. Apps below API 21 need a
+  separate main-DEX policy.
+- `ApktoolFolder::build` emits named DEX buffers to a callback. Stage all
+  outputs before replacing files. The callback may receive extra shards
+  after the first file of each group, so use the supplied names.
+- `verify_dex` checks the standalone header, section bounds and checksums.
+  Use strict assembly to decode every generated method as well. These
+  checks do not establish runtime equivalence.
 
 ### Java-like view
 
@@ -642,7 +714,7 @@ cargo build --locked --release
 
 Use fresh output paths. On Windows the executable is `target/release/pulse-dex.exe`.
 Preserve the `dex-version` file and numeric filename prefixes to retain class order.
-Use trusted inputs. PulseDEX accepts DEX 035, 037, 038 and 039 for assembly.
+Use trusted inputs. PulseDEX assembles DEX 035 and 037 through 041. Version 041 supports a single header only.
 Specialized opcodes, annotations and debug metadata have limited testing.
 
 The CLI renders and parses class files on up to eight workers. Sorted
@@ -682,10 +754,12 @@ from that same file to disassemble one class. For example, `show:0` opens
 the first class.
 
 Build also accepts nested package directories. Without a `dex-version`
-file, plain Smali uses DEX 035. Keep the file from native decompilation
+file, plain Smali starts at DEX 035 and upgrades for newer method instructions. Keep the file from native decompilation
 to preserve the original version. Links and special files are rejected.
 
 ## Benchmarks
+
+[1.2.0 local comparison on twelve APKs](benchmarks/java/1.2.0.md)
 
 On an Apple M5, the initial comparison against stock smali 0.7.0 measured
 2.28–3.44× faster disassembly and 1.48–1.74× faster assembly in the core

@@ -51,6 +51,35 @@ fn call(s: &str, regs: &Registers, allocation: Option<(&str, &str)>) -> Option<S
         match (owner, member, args.as_slice()) {
             (
                 "Lkotlin/collections/CollectionsKt;",
+                "first(Ljava/util/List;)Ljava/lang/Object;",
+                [a],
+            ) => return Some(format!("kotlin.collections.first({a})")),
+            (
+                "Lkotlin/collections/CollectionsKt;",
+                "firstOrNull(Ljava/util/List;)Ljava/lang/Object;",
+                [a],
+            ) => return Some(format!("kotlin.collections.firstOrNull({a})")),
+            (
+                "Lkotlin/collections/CollectionsKt;",
+                "last(Ljava/util/List;)Ljava/lang/Object;",
+                [a],
+            ) => return Some(format!("kotlin.collections.last({a})")),
+            (
+                "Lkotlin/collections/CollectionsKt;",
+                "toList(Ljava/lang/Iterable;)Ljava/util/List;",
+                [a],
+            ) => return Some(format!("kotlin.collections.toList({a})")),
+            ("Lkotlin/ranges/RangesKt;", "coerceIn(III)I", [v, a, b]) => {
+                return Some(format!("kotlin.ranges.coerceIn({v}, {a}, {b})"));
+            }
+            ("Lkotlin/ranges/RangesKt;", "downTo(II)Lkotlin/ranges/IntProgression;", [a, b]) => {
+                return Some(format!("kotlin.ranges.downTo({a}, {b})"));
+            }
+            ("Lkotlin/text/StringsKt;", "isBlank(Ljava/lang/CharSequence;)Z", [a]) => {
+                return Some(format!("kotlin.text.isBlank({a})"));
+            }
+            (
+                "Lkotlin/collections/CollectionsKt;",
                 "listOf(Ljava/lang/Object;)Ljava/util/List;",
                 [a],
             ) => return Some(format!("kotlin.collections.listOf({a})")),
@@ -130,6 +159,66 @@ fn call(s: &str, regs: &Registers, allocation: Option<(&str, &str)>) -> Option<S
         return None;
     }
     Some(format!("{receiver}.{name}({args})"))
+}
+
+// Kotlin frequently copies this into the start of a contiguous register
+// range for a super call. Only accept a proven copy in the entry block.
+fn copied_receiver(prefix: &[Line], s: &str, regs: &Registers) -> Option<String> {
+    if !regs.readable
+        || prefix.len() > 64
+        || !s.starts_with("invoke-direct")
+        || !s.contains("-><init>(")
+    {
+        return None;
+    }
+    let (list, member) = s.split_once('{')?.1.split_once("},")?;
+    let mut words = registers(list, regs)?;
+    let dest = words.first()?;
+    if !super::simplify::local(dest) || !matches!(regs.get("p0").as_str(), "this" | "self") {
+        return None;
+    }
+    let mut copied = false;
+    for &(_, op) in prefix {
+        let (kind, args) = op.split_once(' ')?;
+        if !matches!(
+            kind.split('/').next()?,
+            "move-object"
+                | "move"
+                | "const"
+                | "const-string"
+                | "const-class"
+                | "iget"
+                | "iget-object"
+                | "sget"
+                | "sget-object"
+                | "check-cast"
+        ) {
+            return None;
+        }
+        let (out, rhs) = args.split_once(',')?;
+        let name = regs.get(out.trim());
+        if name == regs.get("p0") {
+            return None;
+        }
+        if name == *dest {
+            copied = kind.starts_with("move-object") && regs.get(rhs.trim()) == regs.get("p0");
+        }
+    }
+    if !copied {
+        return None;
+    }
+    // Retain the resolved arguments, including both words of wide values.
+    words[0] = "p0".into();
+    let (lo, _) = list.split_once("..")?;
+    let start = lo.trim().strip_prefix('v')?.parse::<usize>().ok()?;
+    for (i, word) in words.iter_mut().enumerate().skip(1) {
+        *word = format!("v{}", start + i);
+    }
+    call(
+        &format!("invoke-direct {{{}}},{}", words.join(", "), member),
+        regs,
+        None,
+    )
 }
 
 fn translate(line: &str, regs: &Registers) -> Option<Node> {
@@ -310,7 +399,7 @@ pub(super) fn render(view: &mut JavaView, body: &[Line], regs: &Registers) {
         } else if let Some(expr) = constructors.remove(&i) {
             node = Some(Code(expr));
         } else if s.starts_with("invoke-")
-            && let Some(expr) = call(s, regs, None)
+            && let Some(expr) = call(s, regs, None).or_else(|| copied_receiver(&ops[..i], s, regs))
         {
             let text = if let Some((kind, dest)) = next.split_once(' ')
                 && matches!(

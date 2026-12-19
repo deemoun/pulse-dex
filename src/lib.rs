@@ -40,7 +40,11 @@ pub use resources::{AndroidResources, ResourceString};
 #[cfg(feature = "apk")]
 mod apk;
 #[cfg(feature = "apk")]
+mod folder;
+#[cfg(feature = "apk")]
 pub use apk::{ApkBrowser, ApkDex, ApkFile, ClassLocation};
+#[cfg(feature = "apk")]
+pub use folder::{ApktoolFolder, ResourceIds};
 mod analysis;
 mod buffer;
 mod diagnostics;
@@ -58,9 +62,10 @@ pub use analysis::{Change, ClassChange, Hit, Scope};
 pub use java::{JavaMethodReport, JavaStyle, JavaView, java_view, java_view_with_style};
 pub use job::{CancellationToken, Job, Phase, Progress};
 mod assembly;
+pub use assembly::verify_dex;
 mod error;
 use crate::engine::dex::DexFile as RawDex;
-pub use assembly::{BuildOptions, assemble, build};
+pub use assembly::{BuildMode, BuildOptions, assemble, build};
 pub use error::Error;
 use rayon::prelude::*;
 use std::{fs, io::Write, path::Path};

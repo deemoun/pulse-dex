@@ -15,7 +15,12 @@ pub(super) fn inferred(op: &str) -> Option<String> {
         "const-class" => "Ljava/lang/Class;",
         "array-length" | "cmp-long" | "cmpg-float" | "cmpl-float" | "cmpg-double"
         | "cmpl-double" => "I",
-        "instance-of" => "Z",
+        "instance-of" | "aget-boolean" => "Z",
+        "aget-byte" => "B",
+        "aget-short" => "S",
+        "aget-char" => "C",
+        "const-method-type" => "Ljava/lang/invoke/MethodType;",
+        "const-method-handle" => "Ljava/lang/invoke/MethodHandle;",
         "check-cast" | "new-instance" | "new-array" => rest.rsplit_once(',')?.1.trim(),
         _ if name.starts_with("iget") || name.starts_with("sget") => rest.rsplit_once(':')?.1,
         _ if name.starts_with("invoke-direct") && rest.contains("-><init>(") => {
@@ -113,15 +118,16 @@ fn counted(rows: &mut [Row], regs: &Registers) {
         let Some(start) = stack.pop() else {
             continue;
         };
-        if start < 2
-            || end <= start + 2
-            || !matches!(rows[start - 1].1, Skip)
-            || !matches!(rows[end - 1].1, Skip)
-        {
+        // Skip debug-only anchors on either side without moving the
+        // initializer or update across any executable statement.
+        let Some(init_at) = (0..start).rev().find(|&i| !matches!(rows[i].1, Skip)) else {
             continue;
-        }
+        };
+        let Some(step_at) = (start + 1..end).rev().find(|&i| !matches!(rows[i].1, Skip)) else {
+            continue;
+        };
         let (Code(init), Open(test), Code(update)) =
-            (&rows[start - 2].1, &rows[start].1, &rows[end - 2].1)
+            (&rows[init_at].1, &rows[start].1, &rows[step_at].1)
         else {
             continue;
         };
@@ -156,7 +162,7 @@ fn counted(rows: &mut [Row], regs: &Registers) {
             n if n > 0 => format!(" += {n}"),
             n => format!(" -= {}", n.unsigned_abs()),
         };
-        if rows[start + 1..end - 2].iter().any(|(_, n)| {
+        if rows[start + 1..step_at].iter().any(|(_, n)| {
             !matches!(n, Code(_) | Skip | Else)
                 && !matches!(n, Open(h) if h.starts_with("if ("))
                 && !matches!(n, Close(s) if s.is_empty())
@@ -164,14 +170,14 @@ fn counted(rows: &mut [Row], regs: &Registers) {
         }) {
             continue;
         }
-        let scoped = !rows[..start - 2]
+        let scoped = !rows[..init_at]
             .iter()
             .chain(&rows[end + 1..])
             .any(|(_, n)| references(n, key));
         let declaration = if scoped { "int " } else { "" };
         let head = format!("for ({declaration}{init} {cond}; {key}{step})");
         let key = key.to_owned();
-        rows[start - 2].1 = Skip;
+        rows[init_at].1 = Skip;
         let name = "index";
         let rename = scoped
             && !regs.names.values().any(|v| v == name)
@@ -179,13 +185,13 @@ fn counted(rows: &mut [Row], regs: &Registers) {
         rows[start].1 = Open(head);
         if rename {
             let names = BTreeMap::from([(key, name.to_owned())]);
-            for (_, node) in &mut rows[start..end - 2] {
+            for (_, node) in &mut rows[start..step_at] {
                 if let Open(s) | Code(s) = node {
                     *s = super::values::rename(s, &names)
                 }
             }
         }
-        rows[end - 2].1 = Skip;
+        rows[step_at].1 = Skip;
     }
 }
 
@@ -338,7 +344,15 @@ fn propagate(rows: &[Row], regs: &Registers, hints: &mut BTreeMap<usize, String>
             .and_then(|s| s.split_once('('))
             .map(|(name, _)| name.to_owned())
             .filter(|s| !s.contains('['));
+        // A conditional with two known operands of the same type preserves it.
+        let branch_type = || {
+            let (_, arms) = rhs.split_once(" ? ")?;
+            let (yes, no) = arms.split_once(" : ")?;
+            let (left, right) = (known.get(yes)?, known.get(no)?);
+            (left == right).then(|| left.clone())
+        };
         let inferred = allocation
+            .or_else(branch_type)
             .or_else(|| hints.get(line).cloned())
             .or_else(|| known.get(rhs).cloned())
             .or_else(|| {

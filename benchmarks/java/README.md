@@ -1,5 +1,9 @@
 # Java-like export in PulseDEX
 
+[PulseDEX 1.2.0 candidate on 12 APKs](1.2.0.md)
+
+[Fast, Balanced and LowMemory](build-modes-1.2.0.md)
+
 ## 1.1.0 with SSA expression trees and shared cleanup
 
 [Raw measurements and SHA-256 hashes](comparison-1.1.0-trees.csv).
@@ -44,6 +48,10 @@ including case dispatch. Selected JVM fixtures exercised evaluation order
 and five exits from a try with two handlers and a shared finally.
 The full APK exports were not checked for semantic equivalence.
 
+[PulseDEX 1.2.0 candidate on 12 APKs](1.2.0.md)
+
+[Fast, Balanced and LowMemory](build-modes-1.2.0.md)
+
 ## 1.1.0 with shared exits, SSA forwarding and Kotlin lambdas
 
 [Raw data and input hashes](comparison-1.1.0-branches.csv). One fresh
@@ -81,6 +89,10 @@ JADX exited with status 3 on each APK. It reported 156, 232 and 373
 errors respectively. Stub counts were 221, 294 and 541. Stubs may
 overlap errors. PulseDEX fallback counts measure a different condition.
 
+[PulseDEX 1.2.0 candidate on 12 APKs](1.2.0.md)
+
+[Fast, Balanced and LowMemory](build-modes-1.2.0.md)
+
 ## 1.1.0 with nested regions and register lifetimes
 
 [Measurements and APK hashes](comparison-1.1.0-wide.csv). One Java export
@@ -115,6 +127,10 @@ JADX exited with status 3 on all three inputs and reported 156, 232 and
 373 errors respectively. The 219, 295 and 541 stub markers can overlap
 with those diagnoses. The engines group classes differently and report
 different failures. Output patterns are proxies for readability only.
+
+[PulseDEX 1.2.0 candidate on 12 APKs](1.2.0.md)
+
+[Fast, Balanced and LowMemory](build-modes-1.2.0.md)
 
 ## 1.1.0 with primary expressions, liveness and mixed control flow
 
@@ -162,6 +178,10 @@ including switch cases. It checks label presence within a method, not
 control-flow equivalence. JVM fixtures covered nested calls, constructors,
 field access, array indexing, casts and exceptions. The three full apps
 were exported only.
+
+[PulseDEX 1.2.0 candidate on 12 APKs](1.2.0.md)
+
+[Fast, Balanced and LowMemory](build-modes-1.2.0.md)
 
 ## 1.1.0 with expression optimization and SSA lowering
 
@@ -211,6 +231,10 @@ unstructured cases keep their existing representation. JVM checks covered
 both sides of a typed join and preservation of an unused division that
 can throw. The three full applications were only exported.
 
+[PulseDEX 1.2.0 candidate on 12 APKs](1.2.0.md)
+
+[Fast, Balanced and LowMemory](build-modes-1.2.0.md)
+
 ## 1.1.0 with basic-block IR, statement AST and global SSA
 
 [Fresh measurements and SHA-256 hashes](comparison-1.1.0-ir.csv). One
@@ -248,6 +272,10 @@ with retained instructions and 10,122 / 11,003 / 27,246 with explicit jumps.
 JADX exited with status 3 on all inputs and reported 156 / 232 / 373 errors.
 The 221 / 296 / 543 stub markers may overlap with those errors. These are
 different diagnostics and should not be combined or directly ranked.
+
+[PulseDEX 1.2.0 candidate on 12 APKs](1.2.0.md)
+
+[Fast, Balanced and LowMemory](build-modes-1.2.0.md)
 
 ## 1.1.0 with dominance analysis and asynchronous file output
 
@@ -291,6 +319,10 @@ files and 8,733 candidate files retained Smali. JADX produced partial output
 with status 3 on each APK. Its errors and stub markers can overlap. These
 metrics are distinct from PulseDEX fallback counts. Output patterns are
 heuristics and do not verify equivalent behavior or compilation.
+
+[PulseDEX 1.2.0 candidate on 12 APKs](1.2.0.md)
+
+[Fast, Balanced and LowMemory](build-modes-1.2.0.md)
 
 ## 1.1.0 with control-flow regions and method reports
 

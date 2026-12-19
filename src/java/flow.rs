@@ -214,7 +214,8 @@ pub(super) fn emit(
             super::readable::early(&mut nodes);
             diamonds(&mut nodes);
             residual_loops(&mut nodes);
-            regions(&mut nodes)
+            regions(&mut nodes);
+            shared_guards(&mut nodes);
         }
     }
     if regs.readable
@@ -234,6 +235,8 @@ pub(super) fn emit(
         super::readable::apply(&mut nodes, regs, ops);
         lowering.finish(&mut nodes, regs);
         super::lifetimes::recover(&mut nodes, ops, regs);
+        terminal_edges(&mut nodes);
+        closed_loops(&mut nodes);
     }
     if regs.readable && super::ast::render(view, &nodes, regs.boolean) {
         return;
@@ -268,6 +271,119 @@ pub(super) fn emit(
             }
             Skip => {}
         }
+    }
+}
+
+// A private back edge without an exit label can still be a retry loop.
+// Accept only straight-line statements and balanced conditionals inside.
+fn closed_loops(rows: &mut [(usize, Node)]) {
+    if rows.len() > 4096
+        || !rows.iter().any(|(_, n)| matches!(n, Jump(_)))
+        || rows
+            .iter()
+            .any(|(_, n)| matches!(n, Raw(_) | Dispatch(_) | Handler(_)))
+    {
+        return;
+    }
+    let mut entries = HashMap::new();
+    let mut incoming = HashMap::new();
+    for (i, (_, node)) in rows.iter().enumerate() {
+        match node {
+            Label(l) => {
+                if entries.insert(l.clone(), i).is_some() {
+                    return;
+                }
+            }
+            Jump(t) | Branch { target: t, .. } => *incoming.entry(t.clone()).or_insert(0usize) += 1,
+            _ => {}
+        }
+    }
+    for end in 1..rows.len() {
+        let Jump(t) = &rows[end].1 else {
+            continue;
+        };
+        let Some(&start) = entries.get(t) else {
+            continue;
+        };
+        if start >= end || incoming.get(t) != Some(&1) {
+            continue;
+        }
+        let mut depth = 0;
+        let balanced = rows[start + 1..end].iter().all(|(_, n)| {
+            match n {
+                Code(_) | Skip => {}
+                Open(s) if s.starts_with("if (") => depth += 1,
+                Else if depth > 0 => {}
+                Close(s) if depth > 0 && s.is_empty() => depth -= 1,
+                _ => return false,
+            }
+            true
+        });
+        if balanced && depth == 0 {
+            rows[start].1 = Open("while (true)".into());
+            rows[end].1 = Close(String::new());
+        }
+    }
+}
+
+// Resolve residual jumps to a pure return. Never duplicate calls or
+// cross an exception region, a switch, or a scope boundary.
+fn terminal_edges(rows: &mut [(usize, Node)]) {
+    if rows.len() > 4096
+        || !rows
+            .iter()
+            .any(|(_, n)| matches!(n, Jump(_) | Branch { .. }))
+        || rows.iter().any(|(_, n)| {
+            matches!(
+                n,
+                Raw(_) | Dispatch(_) | Handler(_) | Open(_) | Close(_) | Else
+            )
+        })
+    {
+        return;
+    }
+    let mut labels = HashMap::new();
+    for (i, (_, n)) in rows.iter().enumerate() {
+        if let Label(l) = n
+            && labels.insert(l.clone(), i).is_some()
+        {
+            return;
+        }
+    }
+    let mut removed = std::collections::HashSet::new();
+    for i in 0..rows.len() {
+        let (target, test) = match &rows[i].1 {
+            Jump(t) => (t, None),
+            Branch { target, test, .. } => (target, Some(test)),
+            _ => continue,
+        };
+        let Some(&j) = labels.get(target) else {
+            continue;
+        };
+        let Some((_, Code(s))) = rows[j + 1..].iter().find(|(_, n)| !matches!(n, Skip)) else {
+            continue;
+        };
+        if s != "return;"
+            && !s
+                .strip_prefix("return ")
+                .and_then(|x| x.strip_suffix(';'))
+                .is_some_and(|v| {
+                    matches!(v, "null" | "true" | "false" | "this")
+                        || super::simplify::local(v)
+                        || v.parse::<i32>().is_ok()
+                })
+        {
+            continue;
+        }
+        removed.insert(j);
+        rows[i].1 = Code(if let Some(t) = test {
+            format!("if ({t}) {s}")
+        } else {
+            s.clone()
+        });
+    }
+    for i in removed {
+        rows[i].1 = Skip;
     }
 }
 
@@ -419,6 +535,89 @@ fn regions(rows: &mut [(usize, Node)]) {
             rows[i].1 = Open(format!("if ({inverse})"));
             rows[end].1 = Close(String::new());
         }
+    }
+}
+
+// A conditional can skip an entire block even when other edges also
+// target its exit. Keep that label outside all newly introduced scopes.
+// Only wrap balanced regions with no inner labels or unstructured entries.
+fn shared_guards(rows: &mut Vec<(usize, Node)>) {
+    if rows.len() > 4096
+        || !rows.iter().any(|(_, n)| matches!(n, Branch { .. }))
+        || rows
+            .iter()
+            .any(|(_, n)| matches!(n, Raw(_) | Dispatch(_) | Handler(_)))
+    {
+        return;
+    }
+    let mut labels = HashMap::new();
+    for (i, (_, n)) in rows.iter().enumerate() {
+        if let Label(l) = n
+            && labels.insert(l.clone(), i).is_some()
+        {
+            return;
+        }
+    }
+    let mut opens = Vec::new();
+    let mut closes = vec![0usize; rows.len()];
+    let mut budget = 65536usize;
+    let mut counts = HashMap::new();
+    for (_, n) in rows.iter() {
+        if let Jump(t) | Branch { target: t, .. } = n {
+            *counts.entry(t.clone()).or_insert(0usize) += 1;
+        }
+    }
+    for i in (0..rows.len()).rev() {
+        let Branch {
+            target, inverse, ..
+        } = &rows[i].1
+        else {
+            continue;
+        };
+        let Some(&end) = labels.get(target) else {
+            continue;
+        };
+        if end <= i + 1 || end - i > budget {
+            continue;
+        }
+        budget -= end - i;
+        let mut depth = 0;
+        let mut has_code = false;
+        let valid = rows[i + 1..end].iter().all(|(_, n)| {
+            match n {
+                Label(_) => return false,
+                Open(_) => depth += 1,
+                Else if depth == 0 => return false,
+                Close(_) if depth == 0 => return false,
+                Close(_) => depth -= 1,
+                Skip => {}
+                _ => has_code = true,
+            }
+            true
+        });
+        if valid && has_code && depth == 0 && closes[end] < 16 {
+            *counts.get_mut(target).unwrap() -= 1;
+            opens.push((i, format!("if ({inverse})")));
+            closes[end] += 1;
+        }
+    }
+    if opens.is_empty() {
+        return;
+    }
+    for (i, header) in opens {
+        rows[i].1 = Open(header);
+    }
+    for i in (0..rows.len()).rev() {
+        if closes[i] == 0 {
+            continue;
+        }
+        let line = rows[i].0;
+        if let Label(l) = &rows[i].1
+            && counts[l] == 0
+        {
+            rows[i].1 = Skip;
+        }
+        rows.splice(i..i, (0..closes[i]).map(|_| (line, Close(String::new()))));
     }
 }
 
@@ -707,6 +906,28 @@ mod region_tests {
             inverse: "!flag".into(),
             target: target.into(),
         }
+    }
+
+    #[test]
+    fn guards_keep_shared_exit_and_reject_external_entry() {
+        let mut rows = vec![
+            (1, Jump("exit".into())),
+            (2, branch("exit")),
+            (3, Code("work();".into())),
+            (4, Label("exit".into())),
+        ];
+        super::shared_guards(&mut rows);
+        assert!(matches!(rows[1].1, Open(_)));
+        assert!(matches!(rows[3].1, Close(_)));
+        assert!(matches!(rows[4].1, Label(_)));
+        let mut crossed = vec![
+            (1, branch("exit")),
+            (2, Label("other".into())),
+            (3, Code("work();".into())),
+            (4, Label("exit".into())),
+        ];
+        super::shared_guards(&mut crossed);
+        assert!(matches!(crossed[0].1, Branch { .. }));
     }
 
     #[test]

@@ -180,8 +180,79 @@ pub struct DexLayoutPlan {
 /// [`build_multi_dex_bytes`] to automatically split across `classes.dex`,
 /// `classes2.dex`, ... when that limit would be exceeded.
 pub fn build_dex_file_bytes(classes: &[SmaliClass]) -> Result<Vec<u8>, DexError> {
-    let plan = DexLayoutPlan::from_classes(classes)?;
-    emit_dex_file(plan)
+    build_version(classes, 39)
+}
+
+pub(crate) fn build_version(classes: &[SmaliClass], version: u32) -> Result<Vec<u8>, DexError> {
+    let header_size = if version == 41 { 120 } else { 112 };
+    let plan = DexLayoutPlan::layout(classes, header_size)?;
+    emit_dex_file(plan, header_size, version)
+}
+
+// Retain one immutable text snapshot and metadata instead of every method body.
+// Reparse the same bytes during emission, never a potentially changed file.
+#[derive(Default)]
+pub(crate) struct CompactInput {
+    builder: DexPoolBuilder,
+    classes: Vec<SmaliClass>,
+    sources: Vec<String>,
+}
+impl CompactInput {
+    pub(crate) fn push(&mut self, mut class: SmaliClass, source: String) {
+        self.builder.ingest_class(&class);
+        for method in &mut class.methods {
+            method.ops = Vec::new();
+        }
+        self.classes.push(class);
+        self.sources.push(source);
+    }
+    // Only oversized Apktool groups need a separate planning pass. Reuse
+    // inheritance metadata and never retain two full sets of parsed bodies.
+    #[cfg(any(feature = "apk", test))]
+    pub(crate) fn split(self, limit: usize) -> Result<Vec<Self>, DexError> {
+        if pool_within_limits(&self.builder, limit) {
+            return Ok(vec![self]);
+        }
+        let Self {
+            builder,
+            classes,
+            sources,
+        } = self;
+        drop(builder);
+        let groups = partition_by(&classes, limit, |pool, i| {
+            pool.ingest_class(&SmaliClass::from_smali(&sources[i])?);
+            Ok(())
+        })?;
+        drop(classes);
+        let mut sources = sources;
+        groups
+            .into_iter()
+            .map(|indices| {
+                let mut part = Self::default();
+                for i in indices {
+                    let text = std::mem::take(&mut sources[i]);
+                    part.push(SmaliClass::from_smali(&text)?, text);
+                }
+                Ok(part)
+            })
+            .collect()
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = String> + '_ {
+        self.classes.iter().map(|c| c.name.as_jni_type())
+    }
+
+    pub(crate) fn emit(self, version: u32) -> Result<Vec<u8>, DexError> {
+        let size = if version == 41 { 120 } else { 112 };
+        let plan = DexLayoutPlan::indexed_layout(
+            &self.classes,
+            size,
+            self.builder.finalize()?,
+            Some(&self.sources),
+        )?;
+        drop((self.classes, self.sources));
+        emit_dex_file(plan, size, version)
+    }
 }
 
 /// Hard 16-bit reference cap for DEX index pools (methods, fields, types, protos).
@@ -217,6 +288,29 @@ pub fn build_multi_dex_bytes_with_limit(
         return Ok(vec![build_dex_file_bytes(classes)?]);
     }
 
+    let dexes = partition(classes, limit)?;
+    if dexes.len() == 1 {
+        return Ok(vec![build_dex_file_bytes(classes)?]);
+    }
+    let mut out = Vec::new();
+    for indices in dexes {
+        let subset: Vec<_> = indices.into_iter().map(|i| classes[i].clone()).collect();
+        out.push(build_dex_file_bytes(&subset)?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn partition(classes: &[SmaliClass], limit: usize) -> Result<Vec<Vec<usize>>, DexError> {
+    partition_by(classes, limit, |pool, i| {
+        pool.ingest_class(&classes[i]);
+        Ok(())
+    })
+}
+fn partition_by(
+    classes: &[SmaliClass],
+    limit: usize,
+    mut ingest: impl FnMut(&mut DexPoolBuilder, usize) -> Result<(), DexError>,
+) -> Result<Vec<Vec<usize>>, DexError> {
     // Topological sort followed by family grouping. Families coalesce a class
     // with its superclass/interfaces (when those are also in the input) via a
     // simple union-find.
@@ -235,7 +329,7 @@ pub fn build_multi_dex_bytes_with_limit(
         // grows to DEX_REF_LIMIT entries.
         let probe = current_pool.get_or_insert_with(DexPoolBuilder::default);
         for &class_idx in family {
-            probe.ingest_class(&classes[class_idx]);
+            ingest(probe, class_idx)?;
         }
         if pool_within_limits(probe, limit) {
             current_classes.extend(family.iter().copied());
@@ -248,7 +342,7 @@ pub fn build_multi_dex_bytes_with_limit(
         }
         let mut fresh = DexPoolBuilder::default();
         for &class_idx in family {
-            fresh.ingest_class(&classes[class_idx]);
+            ingest(&mut fresh, class_idx)?;
         }
         if !pool_within_limits(&fresh, limit) {
             return Err(DexError::new(&format!(
@@ -264,16 +358,7 @@ pub fn build_multi_dex_bytes_with_limit(
         dexes.push(current_classes);
     }
 
-    // Materialise each DEX from its class subset.
-    let mut out = Vec::with_capacity(dexes.len());
-    for class_indices in dexes {
-        let subset: Vec<SmaliClass> = class_indices
-            .into_iter()
-            .map(|i| classes[i].clone())
-            .collect();
-        out.push(build_dex_file_bytes(&subset)?);
-    }
-    Ok(out)
+    Ok(dexes)
 }
 
 fn pool_within_limits(pool: &DexPoolBuilder, limit: usize) -> bool {
@@ -637,9 +722,7 @@ impl SectionOffsets {
     const METHOD_ID_ITEM_SIZE: u32 = 8;
     const CLASS_DEF_ITEM_SIZE: u32 = 32;
 
-    fn new(ids: &DexIdTables, class_count: u32, data_size: u32) -> Self {
-        let mut cursor = Self::HEADER_SIZE;
-
+    fn new(ids: &DexIdTables, class_count: u32, data_size: u32, mut cursor: u32) -> Self {
         let (string_ids, next) =
             Self::section(cursor, ids.strings.len() as u32, Self::STRING_ID_ITEM_SIZE);
         cursor = next;
@@ -1062,7 +1145,23 @@ impl DataSectionBuilder {
 
 impl DexLayoutPlan {
     pub fn from_classes(classes: &[SmaliClass]) -> Result<Self, DexError> {
-        let pools = DexIndexPools::from_classes(classes)?;
+        Self::layout(classes, 112)
+    }
+    fn layout(classes: &[SmaliClass], header_size: u32) -> Result<Self, DexError> {
+        Self::indexed_layout(
+            classes,
+            header_size,
+            DexIndexPools::from_classes(classes)?,
+            None,
+        )
+    }
+
+    fn indexed_layout(
+        classes: &[SmaliClass],
+        header_size: u32,
+        pools: DexIndexPools,
+        sources: Option<&[String]>,
+    ) -> Result<Self, DexError> {
         let ids = pools.build_id_tables();
         let order = topo_sort_class_indices(classes);
 
@@ -1072,7 +1171,8 @@ impl DexLayoutPlan {
             class_plan_by_idx.insert(plan.class_idx, i);
         }
 
-        let preliminary_sections = SectionOffsets::new(&ids, class_defs.len() as u32, 0);
+        let preliminary_sections =
+            SectionOffsets::new(&ids, class_defs.len() as u32, 0, header_size);
         let data_base = preliminary_sections.data_off;
         let resolver = PoolIndexResolver::new(&pools);
         let mut data_builder = DataSectionBuilder::new();
@@ -1088,50 +1188,58 @@ impl DexLayoutPlan {
         // chunks against immutable index pools. Indexed collection preserves
         // topological order regardless of which worker finishes first.
         use rayon::prelude::*;
-        let parts = order
-            .par_iter()
-            .map(|&class_src_idx| {
-                let assembler =
-                    MethodAssembler::new(&resolver, DEFAULT_API_LEVEL, DEFAULT_ART_VERSION);
-                let class = &classes[class_src_idx];
-                let class_idx = pools
-                    .type_index(&class.name.as_jni_type())
-                    .ok_or_else(|| DexError::new("missing type index for class"))?;
-                let plan_idx = *class_plan_by_idx
-                    .get(&class_idx)
-                    .ok_or_else(|| DexError::new("missing class plan entry"))?;
-                let mut local = DataSectionBuilder::new();
-                let mut codes = Vec::new();
-                let values = build_static_value_array(class, &pools)?;
-                if let Some(ref values) = values {
-                    local.add_static_values(plan_idx, values);
-                }
-                let data = build_class_data_item(
-                    class, &pools, plan_idx, &assembler, &mut local, &mut codes,
-                )?;
-                Ok::<_, DexError>((plan_idx, values, data, local.chunks, codes))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        for batch in order.chunks(if sources.is_some() { 128 } else { 512 }) {
+            let parts = batch
+                .par_iter()
+                .map(|&class_src_idx| {
+                    let assembler =
+                        MethodAssembler::new(&resolver, DEFAULT_API_LEVEL, DEFAULT_ART_VERSION);
+                    let parsed;
+                    let class = if let Some(input) = sources {
+                        parsed = SmaliClass::from_smali(&input[class_src_idx])?;
+                        &parsed
+                    } else {
+                        &classes[class_src_idx]
+                    };
+                    let class_idx = pools
+                        .type_index(&class.name.as_jni_type())
+                        .ok_or_else(|| DexError::new("missing type index for class"))?;
+                    let plan_idx = *class_plan_by_idx
+                        .get(&class_idx)
+                        .ok_or_else(|| DexError::new("missing class plan entry"))?;
+                    let mut local = DataSectionBuilder::new();
+                    let mut codes = Vec::new();
+                    let values = build_static_value_array(class, &pools)?;
+                    if let Some(ref values) = values {
+                        local.add_static_values(plan_idx, values);
+                    }
+                    let data = build_class_data_item(
+                        class, &pools, plan_idx, &assembler, &mut local, &mut codes,
+                    )?;
+                    Ok::<_, DexError>((plan_idx, values, data, local.chunks, codes))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
 
-        for (&src, (plan_idx, values, data, mut chunks, mut codes)) in order.iter().zip(parts) {
-            // Both debug-info fixups and method bodies use local chunk indices.
-            let base = data_builder.chunks.len();
-            for chunk in &mut chunks {
-                for fixup in &mut chunk.fixups {
-                    fixup.target_chunk += base;
+            for (&src, (plan_idx, values, data, mut chunks, mut codes)) in batch.iter().zip(parts) {
+                // Both debug-info fixups and method bodies use local chunk indices.
+                let base = data_builder.chunks.len();
+                for chunk in &mut chunks {
+                    for fixup in &mut chunk.fixups {
+                        fixup.target_chunk += base;
+                    }
                 }
+                for code in &mut codes {
+                    code.chunk_index += base;
+                }
+                data_builder.chunks.append(&mut chunks);
+                pending_code_assignments.append(&mut codes);
+                class_defs[plan_idx].item.static_values = values;
+                if data.is_some() {
+                    class_defs[plan_idx].class_data = data;
+                    pending_class_data.push(plan_idx);
+                }
+                annotation_jobs.push((src, plan_idx));
             }
-            for code in &mut codes {
-                code.chunk_index += base;
-            }
-            data_builder.chunks.append(&mut chunks);
-            pending_code_assignments.append(&mut codes);
-            class_defs[plan_idx].item.static_values = values;
-            if data.is_some() {
-                class_defs[plan_idx].class_data = data;
-                pending_class_data.push(plan_idx);
-            }
-            annotation_jobs.push((src, plan_idx));
         }
         for (class_src_idx, plan_idx) in annotation_jobs {
             let class = &classes[class_src_idx];
@@ -1144,7 +1252,7 @@ impl DexLayoutPlan {
             &mut class_defs,
             &pending_code_assignments,
         )?;
-        validate_method_code_assignments(classes, &class_defs, &pools)?;
+        validate_method_code_assignments(classes, &class_defs, &pools, &class_plan_by_idx)?;
 
         for plan_idx in pending_class_data {
             if let Some(class_data) = &class_defs[plan_idx].class_data {
@@ -1153,7 +1261,12 @@ impl DexLayoutPlan {
         }
         let mut data_section = data_builder.finish();
 
-        let sections = SectionOffsets::new(&ids, class_defs.len() as u32, data_section.size);
+        let sections = SectionOffsets::new(
+            &ids,
+            class_defs.len() as u32,
+            data_section.size,
+            header_size,
+        );
         debug_assert_eq!(data_base, sections.data_off);
 
         data_section.apply_fixups(data_base);
@@ -1232,7 +1345,7 @@ pub(crate) fn debug_info_offsets_by_method(plan: &DexLayoutPlan) -> HashMap<usiz
     offsets
 }
 
-fn emit_dex_file(plan: DexLayoutPlan) -> Result<Vec<u8>, DexError> {
+fn emit_dex_file(plan: DexLayoutPlan, header_size: u32, version: u32) -> Result<Vec<u8>, DexError> {
     let mut data_bytes = plan.data_section.emit_bytes();
     let aligned_len = align_to(data_bytes.len() as u32, 4) as usize;
     if data_bytes.len() < aligned_len {
@@ -1245,7 +1358,8 @@ fn emit_dex_file(plan: DexLayoutPlan) -> Result<Vec<u8>, DexError> {
     data_bytes.extend_from_slice(&map_bytes);
     let total_data_size = data_bytes.len() as u32;
 
-    let mut file = vec![0u8; SectionOffsets::HEADER_SIZE as usize];
+    let mut file = Vec::with_capacity(plan.sections.data_off as usize + data_bytes.len());
+    file.resize(header_size as usize, 0);
 
     write_string_ids(
         &mut file,
@@ -1272,7 +1386,7 @@ fn emit_dex_file(plan: DexLayoutPlan) -> Result<Vec<u8>, DexError> {
         checksum: 0,
         signature: [0; 20],
         file_size: file.len() as u32,
-        header_size: SectionOffsets::HEADER_SIZE,
+        header_size,
         endian_tag: ENDIAN_CONSTANT,
         link_size: 0,
         link_off: 0,
@@ -1293,6 +1407,12 @@ fn emit_dex_file(plan: DexLayoutPlan) -> Result<Vec<u8>, DexError> {
         data_off: plan.sections.data_off,
     };
 
+    header.magic[4..7].copy_from_slice(format!("{version:03}").as_bytes());
+    if version == 41 {
+        header.data_size = 0;
+        header.data_off = 0;
+        file[112..116].copy_from_slice(&header.file_size.to_le_bytes());
+    }
     overwrite_header(&mut file, &header);
     let signature = compute_sha1(&file[32..]);
     header.signature.copy_from_slice(&signature);
@@ -1649,7 +1769,6 @@ struct DexPoolBuilder {
     method_handle_keys: BTreeSet<MethodHandleKey>,
     call_site_keys: BTreeSet<CallSiteKey>,
     annotation_elements: HashMap<String, HashMap<String, TypeSignature>>,
-    string_aliases: HashMap<String, String>,
 }
 
 impl DexPoolBuilder {
@@ -1696,12 +1815,10 @@ impl DexPoolBuilder {
     }
 
     fn finalize(self) -> Result<DexIndexPools, DexError> {
-        let (strings, mut string_index) = self.strings.into_vec();
-        for (raw, normalized) in self.string_aliases {
-            if let Some(&idx) = string_index.get(&normalized) {
-                string_index.insert(raw, idx);
-            }
-        }
+        // The opcode encoder already decodes Smali escapes. Never insert
+        // aliases here: the raw spelling of a newline can also be the
+        // actual contents of a different string (backslash followed by n).
+        let (strings, string_index) = self.strings.into_vec();
 
         // `type_ids` is ordered by `string_idx`, not by descriptor text. Those
         // coincide for ASCII descriptors, but a class or type renamed to
@@ -1951,11 +2068,6 @@ impl DexPoolBuilder {
         match op {
             DexOp::ConstString { value, .. } | DexOp::ConstStringJumbo { value, .. } => {
                 let normalized = unescape_smali_string(value);
-                if normalized != *value {
-                    self.string_aliases
-                        .entry(value.clone())
-                        .or_insert_with(|| normalized.clone());
-                }
                 self.strings.insert(normalized);
             }
             DexOp::ConstClass { class, .. }
@@ -2132,6 +2244,10 @@ impl DexPoolBuilder {
             }
             AnnotationValue::Array(values) => {
                 for v in values {
+                    if let Some(nested) = crate::engine::smali_parse::nested(v) {
+                        self.collect_annotation_value(&nested);
+                        continue;
+                    }
                     if let Some((class_desc, field_name, field_type)) =
                         parse_enum_literal_components(v)
                     {
@@ -3119,8 +3235,15 @@ fn build_class_annotations(
             method_entries.push((method_idx, set_idx));
         }
 
-        let mut param_set_indices = Vec::with_capacity(method.params.len());
-        for param in &method.params {
+        if !method.params.iter().any(|p| !p.annotations.is_empty()) {
+            continue;
+        }
+        let mut param_set_indices = Vec::with_capacity(method.signature.args.len());
+        for slot in parameter_slots(method)? {
+            let Some(param) = slot else {
+                param_set_indices.push(None);
+                continue;
+            };
             if param.annotations.is_empty() {
                 param_set_indices.push(None);
             } else {
@@ -3203,6 +3326,7 @@ fn validate_method_code_assignments(
     classes: &[SmaliClass],
     class_defs: &[ClassDefPlan],
     pools: &DexIndexPools,
+    plans: &HashMap<u32, usize>,
 ) -> Result<(), DexError> {
     for class in classes {
         if class.methods.is_empty() {
@@ -3212,7 +3336,7 @@ fn validate_method_code_assignments(
         let class_idx = pools
             .type_index(&class_desc)
             .ok_or_else(|| DexError::new("missing type index for class"))?;
-        let Some(class_def) = class_defs.iter().find(|def| def.class_idx == class_idx) else {
+        let Some(class_def) = plans.get(&class_idx).and_then(|&i| class_defs.get(i)) else {
             return Err(DexError::new("missing class def for method validation"));
         };
         let Some(class_data) = class_def.class_data.as_ref() else {
@@ -3404,6 +3528,54 @@ fn resolve_label_offset(
     })
 }
 
+// Smali omits unnamed parameters. DEX metadata has one slot per
+// descriptor, excluding the receiver and the high word of long/double.
+fn parameter_slots(
+    method: &SmaliMethod,
+) -> Result<Vec<Option<&crate::engine::types::SmaliParam>>, DexError> {
+    let mut slots = vec![None; method.signature.args.len()];
+    if method.params.is_empty() {
+        return Ok(slots);
+    }
+    let mut next = u32::from(!method.modifiers.contains(&Modifier::Static));
+    let positions: Vec<_> = method
+        .signature
+        .args
+        .iter()
+        .map(|arg| {
+            let pos = next;
+            next += if matches!(arg, TypeSignature::Long | TypeSignature::Double) {
+                2
+            } else {
+                1
+            };
+            pos
+        })
+        .collect();
+    let base = method
+        .registers
+        .map(|n| n.saturating_sub(next))
+        .unwrap_or(method.locals);
+    for param in &method.params {
+        let key = &param.register;
+        let index = key
+            .strip_prefix('p')
+            .and_then(|s| s.parse::<u32>().ok())
+            .or_else(|| {
+                key.strip_prefix('v')?
+                    .parse::<u32>()
+                    .ok()?
+                    .checked_sub(base)
+            })
+            .and_then(|n| positions.binary_search(&n).ok())
+            .ok_or_else(|| DexError::new(&format!("invalid parameter {key} in {}", method.name)))?;
+        if slots[index].replace(param).is_some() {
+            return Err(DexError::new("duplicate parameter register"));
+        }
+    }
+    Ok(slots)
+}
+
 fn build_debug_info(
     class_desc: &str,
     method: &SmaliMethod,
@@ -3429,24 +3601,20 @@ fn build_debug_info(
         })
         .unwrap_or(0);
 
-    let mut parameter_names = Vec::with_capacity(method.params.len());
-    let mut has_names = false;
-    for param in &method.params {
-        if let Some(name) = &param.name {
+    let has_names = method.params.iter().any(|p| p.name.is_some());
+    if !has_names && line_events.is_empty() && debug_events.is_empty() {
+        return Ok(None);
+    }
+    let mut parameter_names = Vec::with_capacity(method.signature.args.len());
+    for param in parameter_slots(method)? {
+        if let Some(name) = param.and_then(|p| p.name.as_ref()) {
             let idx = pools
                 .string_index(name)
                 .ok_or_else(|| DexError::new("missing string index for parameter"))?;
             parameter_names.push(Some(idx));
-            has_names = true;
         } else {
             parameter_names.push(None);
         }
-    }
-
-    let has_lines = !line_events.is_empty();
-    let has_debug_directives = !debug_events.is_empty();
-    if !has_lines && !has_names && !has_debug_directives {
-        return Ok(None);
     }
 
     let debug_opcodes = encode_debug_opcodes(line_start, &line_events, &debug_events, pools)?;
@@ -3905,6 +4073,10 @@ fn encode_annotation_value(
                 _ => None,
             };
             for entry in entries {
+                if let Some(nested) = crate::engine::smali_parse::nested(entry) {
+                    values.push(encode_annotation_value(&nested, pools, element_sig)?);
+                    continue;
+                }
                 if let Some(sig) = element_sig
                     && let Some(encoded) = literal_to_encoded_value(entry, sig, pools)?
                 {
@@ -3940,7 +4112,7 @@ fn encode_annotation_literal(
     }
 
     if let Some(ch) = parse_char_literal(trimmed) {
-        return Ok(EncodedValue::Char(ch as u16));
+        return Ok(EncodedValue::Char(ch));
     }
 
     if trimmed.eq_ignore_ascii_case("true") {
@@ -4002,7 +4174,10 @@ fn encode_annotation_literal(
 
     let has_float_suffix = trimmed.ends_with('f') || trimmed.ends_with('F');
     let has_double_suffix = trimmed.ends_with('d') || trimmed.ends_with('D');
-    let looks_fractional = has_float_suffix
+    let looks_fractional = matches!(
+        trimmed,
+        "Infinity" | "-Infinity" | "NaN" | "-NaN" | "inf" | "-inf"
+    ) || has_float_suffix
         || has_double_suffix
         || trimmed.contains('.')
         || trimmed.contains('e')
@@ -4053,10 +4228,11 @@ fn looks_like_type_descriptor(value: &str) -> bool {
     if value.starts_with('[') {
         return true;
     }
-    matches!(
-        value.chars().next().unwrap(),
-        'V' | 'Z' | 'B' | 'S' | 'C' | 'I' | 'J' | 'F' | 'D'
-    )
+    value.len() == 1
+        && matches!(
+            value.chars().next().unwrap(),
+            'V' | 'Z' | 'B' | 'S' | 'C' | 'I' | 'J' | 'F' | 'D'
+        )
 }
 
 fn parse_enum_literal_components(literal: &str) -> Option<(String, String, String)> {
@@ -4316,7 +4492,7 @@ fn literal_to_encoded_value(
         }
         TypeSignature::Char => {
             if let Some(ch) = parse_char_literal(trimmed) {
-                return Ok(Some(EncodedValue::Char(ch as u16)));
+                return Ok(Some(EncodedValue::Char(ch)));
             }
             if let Ok((_, value)) = parse_literal_int::<i32>(trim_numeric_literal_suffix(trimmed)) {
                 let clamped = value & 0xFFFF;
@@ -4409,19 +4585,22 @@ fn parse_smali_string_literal(literal: &str) -> Option<String> {
     Some(unescape_smali_string(inner))
 }
 
-fn parse_char_literal(literal: &str) -> Option<char> {
+fn parse_char_literal(literal: &str) -> Option<u16> {
     let trimmed = literal.trim();
     if trimmed.len() < 2 || !trimmed.starts_with('\'') || !trimmed.ends_with('\'') {
         return None;
     }
     let inner = &trimmed[1..trimmed.len() - 1];
+    if let Some(hex) = inner.strip_prefix("\\u").filter(|x| x.len() == 4) {
+        return u16::from_str_radix(hex, 16).ok();
+    }
     let decoded = unescape_smali_string(inner);
     let mut chars = decoded.chars();
     let ch = chars.next()?;
     if chars.next().is_some() {
         return None;
     }
-    Some(ch)
+    u16::try_from(ch as u32).ok()
 }
 
 fn parse_float_literal(literal: &str) -> Option<f32> {
@@ -4436,7 +4615,8 @@ fn parse_double_literal(literal: &str) -> Option<f64> {
 
 fn trim_numeric_literal_suffix(literal: &str) -> &str {
     let trimmed = literal.trim();
-    if trimmed.starts_with("0x") || trimmed.starts_with("0X") {
+    let magnitude = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    if magnitude.starts_with("0x") || magnitude.starts_with("0X") {
         return trimmed.trim_end_matches(['t', 'T', 's', 'S', 'l', 'L']);
     }
     trimmed.trim_end_matches(|c: char| {
@@ -4498,6 +4678,8 @@ mod tests {
     #[test]
     fn trim_numeric_literal_suffix_preserves_hex_digits() {
         assert_eq!(trim_numeric_literal_suffix("0xd"), "0xd");
+        assert_eq!(trim_numeric_literal_suffix("-0xff"), "-0xff");
+        assert_eq!(trim_numeric_literal_suffix("-0xFDL"), "-0xFD");
         assert_eq!(trim_numeric_literal_suffix("0x1L"), "0x1");
         assert_eq!(trim_numeric_literal_suffix("42d"), "42");
         assert_eq!(trim_numeric_literal_suffix("17"), "17");

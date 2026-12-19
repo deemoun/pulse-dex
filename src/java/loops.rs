@@ -249,7 +249,7 @@ fn iterator(
     {
         return None;
     }
-    let next = guard + 1;
+    let next = (guard + 1..rows.len()).find(|&i| !matches!(rows[i].1, Skip))?;
     let (item, call) = assign(rows.get(next)?)?;
     if item == it
         || !local(item)
@@ -258,8 +258,9 @@ fn iterator(
     {
         return None;
     }
-    let ty = cast(rows.get(next + 1)?, item);
-    let body = next + 1 + usize::from(ty.is_some());
+    let candidate = (next + 1..rows.len()).find(|&i| !matches!(rows[i].1, Skip))?;
+    let ty = cast(&rows[candidate], item);
+    let body = candidate + usize::from(ty.is_some());
     let end = body
         + rows[body..]
             .iter()

@@ -13,7 +13,11 @@ fn write_modifiers(mods: &Vec<Modifier>) -> String {
     out
 }
 
-fn write_annotation(ann: &SmaliAnnotation, subannotation: bool, indented: bool) -> String {
+pub(crate) fn write_annotation(
+    ann: &SmaliAnnotation,
+    subannotation: bool,
+    indented: bool,
+) -> String {
     let end_tag;
     let mut indent = "";
     let inset = "    ";

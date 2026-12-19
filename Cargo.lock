@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "pulse-dex"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "adler2",
  "bitflags",
@@ -1211,6 +1211,7 @@ dependencies = [
  "rangemap",
  "rayon",
  "rcgen",
+ "roxmltree",
  "rsa",
  "rust-apk",
  "serde",
@@ -1333,6 +1334,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rsa"

@@ -26,7 +26,15 @@ fn stem(ty: &str) -> &str {
         "long" => "longValue",
         "double" => "doubleValue",
         "int" | "short" | "byte" | "float" => "number",
-        "java.util.List" => "list",
+        "java.util.List" | "java.util.ArrayList" => "list",
+        "java.util.Iterator" => "iterator",
+        "java.util.Set" | "java.util.HashSet" => "set",
+        "java.lang.StringBuilder" => "builder",
+        "android.content.Context" => "context",
+        "android.os.Bundle" => "bundle",
+        "android.content.Intent" => "intent",
+        "android.view.View" => "view",
+        "android.net.Uri" => "uri",
         "java.util.Map" => "map",
         "java.lang.Class" => "type",
         "java.lang.Throwable" => "error",
@@ -117,7 +125,7 @@ pub(super) fn recover(rows: &mut [Row], ops: &[Line], regs: &Registers) {
                 continue;
             }
             let end=p+1+ids[p+1..].iter().take_while(|&&i|!(starts.contains(&i)&&matches!(&rows[i].1,Code(s) if s.split_once(" = ").is_some_and(|(l,_)|l==key)))).count();
-            if end == p + 1 || ids[end - 1] <= start + 1 {
+            if end == p + 1 {
                 continue;
             }
             let mut ty = None;

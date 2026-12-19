@@ -40,10 +40,11 @@ def count(folder):
 
 def main(roots):
     if len(roots) != 3:
-        sys.exit("compare.py PULSE_101 PULSE_110 JADX")
+        sys.exit("compare.py [--120] BASELINE CANDIDATE JADX")
     writer = None
     baseline = None
-    for label, root in zip(("1.0.1", "1.1.0", "JADX"), roots):
+    versions = ("1.1.0", "1.2.0") if "--120" in sys.argv else ("1.0.1", "1.1.0")
+    for label, root in zip((*versions, "JADX"), roots):
         with (root / "results.csv").open() as stream:
             rows = list(csv.DictReader(stream))
         inputs = {r["apk"]: r["sha256"] for r in rows}
@@ -65,4 +66,4 @@ def main(roots):
 
 
 if __name__ == "__main__":
-    main([Path(d) for d in sys.argv[1:]])
+    main([Path(d) for d in sys.argv[1:] if d != "--120"])

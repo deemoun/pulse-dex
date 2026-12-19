@@ -1,0 +1,13 @@
+apk,package,install,verify,launch,crash
+F-Droid.apk,org.fdroid.fdroid,ok,ok,foreground-after-dialog,none-observed
+logseq.apk,com.logseq.app,ok,ok,foreground,none-observed
+rkr.simplekeyboard.inputmethod_150.apk,rkr.simplekeyboard.inputmethod,ok,ok,foreground,none-observed
+org.fossify.math_10.apk,org.fossify.math,ok,ok,foreground,none-observed
+net.gsantner.markor_164.apk,net.gsantner.markor,ok,ok,foreground,none-observed
+org.schabi.newpipe_1017.apk,org.schabi.newpipe,ok,ok,foreground-after-dialog,none-observed
+LocalSend-1.17.0-android-arm64v8.apk,org.localsend.localsend_app,ok,ok,foreground,none-observed
+unity.apk,com.MengyuGame.Ballance,skip,skip,ARM32,skip
+qt.apk,ch.opengis.qfield,ok,ok,foreground,none-observed
+org.wikipedia_50622.apk,org.wikipedia,ok,ok,foreground,none-observed
+Nextcloud.apk,com.nextcloud.client,ok,ok,foreground,none-observed
+godot.apk,org.godotengine.editor.v4,ok,ok,foreground-after-dialog,none-observed

@@ -554,6 +554,7 @@ impl FromStr for Modifier {
             "transient" => Self::Transient,
             "volatile" => Self::Volatile,
             "synchronized" => Self::Synchronized,
+            "declared-synchronized" => Self::DeclaredSynchronized,
             "native" => Self::Native,
             "varargs" => Self::Varargs,
             "annotation" => Self::Annotation,
@@ -591,7 +592,7 @@ impl Modifier {
             Self::Strict => "strict",
             Self::Bridge => "bridge",
             Self::Constructor => "constructor",
-            Self::DeclaredSynchronized => "synchronized",
+            Self::DeclaredSynchronized => "declared-synchronized",
         }
     }
 }

@@ -105,6 +105,16 @@ impl EditSession {
     /// Assemble changed folders, preserve untouched DEX bytes, sign and verify
     /// a fresh output APK. Returns the names of the reassembled entries.
     pub fn rebuild(&self, signer: &ApkSigner, output: impl AsRef<Path>) -> Result<Vec<String>> {
+        self.rebuild_with_mode(signer, output, crate::BuildMode::default())
+    }
+
+    /// Like [Self::rebuild], selecting the assembly strategy per Smali directory.
+    pub fn rebuild_with_mode(
+        &self,
+        signer: &ApkSigner,
+        output: impl AsRef<Path>,
+        mode: crate::BuildMode,
+    ) -> Result<Vec<String>> {
         let changed = self.changed()?;
         if changed.is_empty() {
             signer.sign(&self.input, output)?;
@@ -116,7 +126,7 @@ impl EditSession {
         };
         let mut bytes = Vec::new();
         for name in &changed {
-            bytes.push(options.folder_bytes(&self.baseline[name].0, |_| Ok(()))?);
+            bytes.push(options.folder_bytes(&self.baseline[name].0, mode, |_| Ok(()))?);
         }
         let replacements = changed
             .iter()

@@ -127,7 +127,7 @@ fn primitive_annotation_values_round_trip() {
         &["4294967296", "0x100000000"],
         "j",
     );
-    assert_single_matches(find_element(ann, "f").unwrap(), &["1.5"], "f");
+    assert_single_matches(find_element(ann, "f").unwrap(), &["1.5f"], "f");
     assert_single_matches(find_element(ann, "d").unwrap(), &["3.5"], "d");
     assert_single_matches(find_element(ann, "z").unwrap(), &["true"], "z");
     assert_single_matches(find_element(ann, "str").unwrap(), &["\"hi\""], "str");

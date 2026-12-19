@@ -12,6 +12,9 @@ pub struct EncodedAnnotation {
 impl EncodedAnnotation {
     // Read an EncodedAnnotation from bytes
     pub fn read(bytes: &[u8], ix: &mut usize) -> Result<EncodedAnnotation, DexError> {
+        Self::at(bytes, ix, 0)
+    }
+    fn at(bytes: &[u8], ix: &mut usize, depth: u8) -> Result<EncodedAnnotation, DexError> {
         let type_idx = read_uleb128(bytes, ix)?;
         let size = read_uleb128(bytes, ix)? as usize;
         // Each element needs at least a name index and a value header.
@@ -21,7 +24,7 @@ impl EncodedAnnotation {
         let mut elements = Vec::with_capacity(size);
 
         for _ in 0..size {
-            let element = AnnotationElement::read(bytes, ix)?;
+            let element = AnnotationElement::at(bytes, ix, depth)?;
             elements.push(element);
         }
 
@@ -50,10 +53,15 @@ pub struct AnnotationElement {
 }
 
 impl AnnotationElement {
-    // Read an AnnotationElement from bytes
+    #[allow(dead_code)]
     pub fn read(bytes: &[u8], ix: &mut usize) -> Result<AnnotationElement, DexError> {
+        Self::at(bytes, ix, 0)
+    }
+
+    // Read an AnnotationElement from bytes
+    fn at(bytes: &[u8], ix: &mut usize, depth: u8) -> Result<AnnotationElement, DexError> {
         let name_idx = read_uleb128(bytes, ix)?;
-        let value = EncodedValue::read(bytes, ix)?;
+        let value = EncodedValue::at(bytes, ix, depth)?;
 
         Ok(AnnotationElement { name_idx, value })
     }
@@ -92,6 +100,7 @@ pub enum EncodedValue {
 }
 
 impl EncodedValue {
+    #[allow(dead_code)]
     /// Return a shared reference to the inner `EncodedAnnotation` if this value is `EncodedValue::Annotation`.
     #[inline]
     pub fn as_annotation(&self) -> Option<&EncodedAnnotation> {
@@ -101,6 +110,7 @@ impl EncodedValue {
         }
     }
 
+    #[inline]
     pub fn to_string(&self, strings: &Vec<DexString>) -> String {
         match self {
             EncodedValue::Byte(x) => {
@@ -175,6 +185,12 @@ impl EncodedValue {
 
     // Read the EncodedValue from bytes
     pub fn read(bytes: &[u8], ix: &mut usize) -> Result<EncodedValue, DexError> {
+        Self::at(bytes, ix, 0)
+    }
+    fn at(bytes: &[u8], ix: &mut usize, depth: u8) -> Result<EncodedValue, DexError> {
+        if depth > 32 {
+            return Err(DexError::new("Encoded value nesting exceeds 32 levels"));
+        }
         let header_byte = read_u1(bytes, ix)?;
         let value_arg = header_byte >> 5;
         let value_type = header_byte & 0x1F;
@@ -237,9 +253,11 @@ impl EncodedValue {
                 let val = read_var_u32(bytes, ix, size)?;
                 Ok(EncodedValue::Enum(val))
             }
-            0x1C => Ok(EncodedValue::Array(read_encoded_array(bytes, ix)?)),
-            0x1D => Ok(EncodedValue::Annotation(EncodedAnnotation::read(
-                bytes, ix,
+            0x1C => Ok(EncodedValue::Array(array_at(bytes, ix, depth + 1)?)),
+            0x1D => Ok(EncodedValue::Annotation(EncodedAnnotation::at(
+                bytes,
+                ix,
+                depth + 1,
             )?)),
             0x1E => Ok(EncodedValue::Null),
             0x1F => Ok(EncodedValue::Boolean(value_arg != 0)),
@@ -497,6 +515,9 @@ pub fn write_encoded_array(encoded_array: &[EncodedValue], bytes: &mut Vec<u8>) 
 }
 
 pub fn read_encoded_array(bytes: &[u8], ix: &mut usize) -> Result<Vec<EncodedValue>, DexError> {
+    array_at(bytes, ix, 0)
+}
+fn array_at(bytes: &[u8], ix: &mut usize, depth: u8) -> Result<Vec<EncodedValue>, DexError> {
     let size = read_uleb128(bytes, ix)? as usize;
 
     if size > bytes.len().saturating_sub(*ix) {
@@ -504,7 +525,7 @@ pub fn read_encoded_array(bytes: &[u8], ix: &mut usize) -> Result<Vec<EncodedVal
     }
     let mut values = Vec::with_capacity(size);
     for _ in 0..size {
-        values.push(EncodedValue::read(bytes, ix)?);
+        values.push(EncodedValue::at(bytes, ix, depth)?);
     }
 
     Ok(values)

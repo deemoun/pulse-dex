@@ -137,6 +137,17 @@ impl ApkSigner {
         decoded: impl AsRef<Path>,
         output: impl AsRef<Path>,
     ) -> Result<()> {
+        self.rebuild_with_mode(input, decoded, output, crate::BuildMode::default())
+    }
+
+    /// Like [Self::rebuild], selecting the assembly strategy per Smali directory.
+    pub fn rebuild_with_mode(
+        &self,
+        input: impl AsRef<Path>,
+        decoded: impl AsRef<Path>,
+        output: impl AsRef<Path>,
+        mode: crate::BuildMode,
+    ) -> Result<()> {
         let mut files = BTreeMap::new();
         let options = BuildOptions {
             strict: true,
@@ -159,7 +170,7 @@ impl ApkSigner {
             } else {
                 continue;
             };
-            files.insert(name, options.folder_bytes(&entry.path(), |_| Ok(()))?);
+            files.insert(name, options.folder_bytes(&entry.path(), mode, |_| Ok(()))?);
         }
         let map = files
             .iter()

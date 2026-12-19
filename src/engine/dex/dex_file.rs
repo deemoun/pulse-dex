@@ -1178,14 +1178,20 @@ pub struct DexFile {
 }
 
 impl DexFile {
-    fn checked_header(bytes: &[u8]) -> Result<Header, DexError> {
+    pub(crate) fn checked_header(bytes: &[u8]) -> Result<Header, DexError> {
         let h = Header::read(bytes, &mut 0)?;
         if h.magic[3] != b'\n'
             || h.magic[7] != 0
             || !h.magic[4..7].iter().all(u8::is_ascii_digit)
             || h.file_size as usize != bytes.len()
             || h.endian_tag != ENDIAN_CONSTANT
-            || !matches!((h.header_size, &h.magic[4..7]), (112, _) | (120, b"041"))
+            || if &h.magic[4..7] == b"041" {
+                h.header_size != 120
+                    || bytes.get(112..116) != Some(h.file_size.to_le_bytes().as_slice())
+                    || bytes.get(116..120) != Some(&[0; 4])
+            } else {
+                h.header_size != 112
+            }
             || h.header_size as usize > bytes.len()
         {
             fail!("Invalid standalone DEX header");
@@ -1706,11 +1712,27 @@ impl DexFile {
             EV::Boolean(b) => Ok(if *b { "true" } else { "false" }.to_string()),
             EV::Byte(x) => Ok(format!("{}", x)),
             EV::Short(x) => Ok(format!("{}", x)),
-            EV::Char(x) => Ok(format!("{}", *x as u32)), // print as number
+            EV::Char(x) => Ok(format!("'\\u{x:04x}'")),
             EV::Int(x) => Ok(format!("{}", x)),
             EV::Long(x) => Ok(format!("{}", x)),
-            EV::Float(f) => Ok(format!("{}", f)),
-            EV::Double(d) => Ok(format!("{}", d)),
+            EV::Float(f) => Ok(if f.is_infinite() {
+                if f.is_sign_negative() {
+                    "-Infinityf".into()
+                } else {
+                    "Infinityf".into()
+                }
+            } else {
+                format!("{f:?}f")
+            }),
+            EV::Double(d) => Ok(if d.is_infinite() {
+                if d.is_sign_negative() {
+                    "-Infinity".into()
+                } else {
+                    "Infinity".into()
+                }
+            } else {
+                format!("{d:?}")
+            }),
             EV::Null => Ok(String::from("null")),
             EV::Enum(field_idx) => {
                 // Render as Lpkg/Enum;->NAME:Lpkg/Enum;
@@ -1781,6 +1803,35 @@ impl DexFile {
         }
     }
 
+    fn array_atom(
+        &self,
+        v: &crate::engine::dex::encoded_values::EncodedValue,
+    ) -> Result<String, DexError> {
+        use crate::engine::dex::encoded_values::EncodedValue as EV;
+        match v {
+            EV::Annotation(sub) => {
+                let ann = self.convert_annotation(&AnnotationItem {
+                    visibility: 1,
+                    annotation: sub.clone(),
+                })?;
+                Ok(
+                    crate::engine::smali_write::write_annotation(&ann, true, false)
+                        .trim()
+                        .to_owned(),
+                )
+            }
+            EV::Array(values) => Ok(format!(
+                "{{{}}}",
+                values
+                    .iter()
+                    .map(|v| self.array_atom(v))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(", ")
+            )),
+            _ => self.encoded_value_atom_to_smali(v),
+        }
+    }
+
     fn convert_annotation(&self, item: &AnnotationItem) -> Result<SmaliAnnotation, DexError> {
         use crate::engine::dex::encoded_values::EncodedValue as EV;
 
@@ -1793,98 +1844,17 @@ impl DexFile {
             let name = self.get_string(e.name_idx as usize)?;
 
             let value_av = match &e.value {
-                EV::Array(vals) => {
-                    // Arrays are rendered as a list of atoms (strings already quoted, types as L...;).
-                    // This fixes MemberClasses: you’ll now get the real class names, not numeric ids.
-                    //
-                    // SmaliAnnValue::Array carries Vec<String> — sub-annotations or nested arrays
-                    // can't be modelled structurally without an API break. Skip those entries
-                    // rather than emit the Debug-print of EncodedAnnotation, which the writer can't
-                    // parse back. Lossy in the rare nested case but lets the round-trip succeed.
-                    let mut out: Vec<String> = Vec::with_capacity(vals.len());
-                    for v in vals {
-                        match v {
-                            EV::Annotation(_) | EV::Array(_) => {
-                                log::warn!(
-                                    "dropping unrepresentable {:?} element from annotation array on {}",
-                                    std::mem::discriminant(v),
-                                    ann_type_desc,
-                                );
-                                continue;
-                            }
-                            _ => out.push(self.encoded_value_atom_to_smali(v)?),
-                        }
-                    }
-                    SmaliAnnValue::Array(out)
-                }
-
+                EV::Array(vals) => SmaliAnnValue::Array(
+                    vals.iter()
+                        .map(|v| self.array_atom(v))
+                        .collect::<Result<_, _>>()?,
+                ),
                 EV::Annotation(sub) => {
-                    // Nested annotation in a value: convert with a default visibility.
-                    // (Visibility of nested annotation values isn’t printed; using Runtime is safe.)
-                    let sub_type_desc = self.type_desc(sub.type_idx as usize)?;
-                    let sub_type = TypeSignature::try_from_jni(&sub_type_desc)?;
-                    let mut sub_elems: Vec<SmaliAnnElement> =
-                        Vec::with_capacity(sub.elements.len());
-                    for se in &sub.elements {
-                        let sname = self.get_string(se.name_idx as usize)?;
-                        let sval = match &se.value {
-                            EV::Array(vals) => {
-                                // Same unrepresentable-element handling as the top-level
-                                // array branch — sub-annotations or nested arrays inside
-                                // a sub-annotation's array can't round-trip.
-                                let mut arr = Vec::with_capacity(vals.len());
-                                for v in vals {
-                                    match v {
-                                        EV::Annotation(_) | EV::Array(_) => {
-                                            log::warn!(
-                                                "dropping unrepresentable {:?} element from nested annotation array on {}",
-                                                std::mem::discriminant(v),
-                                                sub_type_desc,
-                                            );
-                                            continue;
-                                        }
-                                        _ => arr.push(self.encoded_value_atom_to_smali(v)?),
-                                    }
-                                }
-                                SmaliAnnValue::Array(arr)
-                            }
-                            EV::Annotation(_) => {
-                                // Nested-nested: recurse by building a pseudo AnnotationItem
-                                let pseudo = AnnotationItem {
-                                    visibility: 0x01,
-                                    annotation: se.value.as_annotation().unwrap().clone(),
-                                };
-                                SmaliAnnValue::SubAnnotation(self.convert_annotation(&pseudo)?)
-                            }
-                            EV::Enum(field_idx) => {
-                                if let Some(fi) = self.fields.get(*field_idx as usize) {
-                                    let class_id = self.get_type(fi.class_idx)?; // ObjectIdentifier
-                                    let ename = self.get_string(fi.name_idx)?;
-                                    SmaliAnnValue::Enum(class_id, ename)
-                                } else {
-                                    SmaliAnnValue::Single(
-                                        self.encoded_value_atom_to_smali(&se.value)?,
-                                    )
-                                }
-                            }
-                            // Strings and Types (and other primitives) → Single textual atom
-                            _ => {
-                                SmaliAnnValue::Single(self.encoded_value_atom_to_smali(&se.value)?)
-                            }
-                        };
-                        sub_elems.push(SmaliAnnElement {
-                            name: sname,
-                            value: sval,
-                        });
-                    }
-                    let sub_ann = SmaliAnnotation {
-                        visibility: SmaliAnnVis::Runtime,
-                        annotation_type: sub_type,
-                        elements: sub_elems,
-                    };
-                    SmaliAnnValue::SubAnnotation(sub_ann)
+                    SmaliAnnValue::SubAnnotation(self.convert_annotation(&AnnotationItem {
+                        visibility: 1,
+                        annotation: sub.clone(),
+                    })?)
                 }
-
                 EV::Enum(field_idx) => {
                     // Enum as top-level element value
                     if let Some(fi) = self.fields.get(*field_idx as usize) {

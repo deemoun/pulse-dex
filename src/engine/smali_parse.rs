@@ -7,8 +7,7 @@ use nom::Err::Failure;
 use nom::branch::alt;
 use nom::bytes::complete::{escaped, is_not, tag, take_while, take_while1};
 use nom::character::complete::{
-    alphanumeric1, char, multispace0, multispace1, newline, none_of, not_line_ending, one_of,
-    space0, space1,
+    char, multispace0, multispace1, newline, none_of, not_line_ending, one_of, space0, space1,
 };
 use nom::combinator::{opt, value};
 use nom::error::{Error, ErrorKind, ParseError};
@@ -61,6 +60,7 @@ fn parse_modifiers(smali: &str) -> IResult<&str, Vec<Modifier>> {
         ws(tag("transient ")),
         ws(tag("volatile ")),
         ws(tag("synchronized ")),
+        ws(tag("declared-synchronized ")),
         ws(tag("native ")),
         ws(tag("varargs ")),
         ws(tag("annotation ")),
@@ -115,32 +115,60 @@ fn parse_source_line(smali: &str) -> IResult<&str, String> {
 }
 
 pub(crate) fn parse_java_array(smali: &str) -> IResult<&str, Vec<String>> {
-    let (o, _) = ws(tag("{")).parse(smali)?;
-    // Array of strings
-    let mut v = vec![];
+    array_at(smali, 0)
+}
 
-    let mut input = o;
+fn array_at(smali: &str, depth: u8) -> IResult<&str, Vec<String>> {
+    if depth > 32 {
+        return Err(Failure(Error::new(smali, ErrorKind::TooLarge)));
+    }
+    let (mut input, _) = ws(tag("{")).parse(smali)?;
+    let mut values = Vec::new();
     loop {
-        if let IResult::Ok((o, s)) = quoted::<Error<&str>>().parse(input) {
-            v.push(format!("\"{s}\""));
-            input = o;
+        input = input.trim_start();
+        if let Some(rest) = input.strip_prefix('}') {
+            return Ok((rest.trim_start(), values));
         }
-        if let IResult::Ok((o, s)) = ws(is_not::<&str, &str, Error<&str>>(",}}")).parse(input) {
-            v.push(s.to_string());
-            input = o;
+        let rest = if input.starts_with(".subannotation") {
+            annotation_at(input, true, depth + 1)?.0
+        } else if input.starts_with('{') {
+            array_at(input, depth + 1)?.0
+        } else if input.starts_with('"') {
+            quoted::<Error<&str>>().parse(input)?.0
+        } else {
+            is_not(",}").parse(input)?.0
+        };
+        values.push(input[..input.len() - rest.len()].trim().to_owned());
+        input = rest.trim_start();
+        if !input.starts_with('}') {
+            input = tag(",").parse(input)?.0;
         }
-
-        if let IResult::Ok((o, _)) = ws(tag::<&str, &str, Error<&str>>("}")).parse(input) {
-            return Ok((o, v));
-        }
-
-        let (o, _) = tag(",").parse(input)?;
-        input = o;
     }
 }
 
-fn parse_annotation_element(smali: &str) -> IResult<&str, AnnotationElement> {
-    let (input, name) = ws(alphanumeric1).parse(smali)?;
+pub(crate) fn nested(s: &str) -> Option<AnnotationValue> {
+    let s = s.trim();
+    let (tail, v) = if s.starts_with(".subannotation") {
+        let (t, v) = parse_annotation(s, true).ok()?;
+        (t, AnnotationValue::SubAnnotation(v))
+    } else if s.starts_with('{') {
+        let (t, v) = parse_java_array(s).ok()?;
+        (t, AnnotationValue::Array(v))
+    } else {
+        return None;
+    };
+    tail.trim().is_empty().then_some(v)
+}
+
+#[cfg(test)]
+fn parse_annotation_element(s: &str) -> IResult<&str, AnnotationElement> {
+    element_at(s, 0)
+}
+fn element_at(smali: &str, depth: u8) -> IResult<&str, AnnotationElement> {
+    let (input, name) = ws(take_while1(|c: char| {
+        c.is_alphanumeric() || matches!(c, '_' | '$' | '-')
+    }))
+    .parse(smali)?;
     let (i, _) = tag("=").parse(input)?;
 
     let mut input = i;
@@ -150,7 +178,7 @@ fn parse_annotation_element(smali: &str) -> IResult<&str, AnnotationElement> {
         value:
 
         // Try subannotation
-        if let IResult::Ok((i, e)) = parse_annotation(input, true)
+        if let IResult::Ok((i, e)) = annotation_at(input, true,depth+1)
         {
             input = i;
             AnnotationValue::SubAnnotation(e)
@@ -162,7 +190,7 @@ fn parse_annotation_element(smali: &str) -> IResult<&str, AnnotationElement> {
             e
         }
         // Try the array
-        else if let IResult::Ok((i, elements)) = parse_java_array(input)
+        else if let IResult::Ok((i, elements)) = array_at(input,depth+1)
         {
             input = i;
             AnnotationValue::Array(elements)
@@ -188,6 +216,13 @@ fn parse_enum(smali: &str) -> IResult<&str, AnnotationValue> {
 }
 
 fn parse_annotation(smali: &str, subannotation: bool) -> IResult<&str, SmaliAnnotation> {
+    annotation_at(smali, subannotation, 0)
+}
+
+fn annotation_at(smali: &str, subannotation: bool, depth: u8) -> IResult<&str, SmaliAnnotation> {
+    if depth > 32 {
+        return Err(Failure(Error::new(smali, ErrorKind::TooLarge)));
+    }
     let end_tag;
     let input;
     let mut visibility = AnnotationVisibility::System;
@@ -224,7 +259,7 @@ fn parse_annotation(smali: &str, subannotation: bool) -> IResult<&str, SmaliAnno
         }
 
         // Another element
-        if let IResult::Ok((o, element)) = parse_annotation_element(input) {
+        if let IResult::Ok((o, element)) = element_at(input, depth) {
             annotation.elements.push(element);
             input = o;
             found = true;

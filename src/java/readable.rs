@@ -500,7 +500,25 @@ fn names(rows: &mut [Row], regs: &Registers) {
                 "boolean" => "flag".into(),
                 "int" if rhs.ends_with(".size()") => "size".into(),
                 "int" if rhs.ends_with(".length") => "length".into(),
+                "int" if rhs.ends_with(".getId()") => "id".into(),
+                "int" if rhs.ends_with(".getWidth()") => "width".into(),
+                "int" if rhs.ends_with(".getHeight()") => "height".into(),
+                "int" if rhs.ends_with(".getCount()") => "count".into(),
+                "long" if rhs.ends_with(".getTime()") => "time".into(),
                 "String" => "text".into(),
+                "Iterator" => "iterator".into(),
+                "int" if rhs.ends_with(".hashCode()") => "hash".into(),
+                "int" if rhs.ends_with(".ordinal()") => "ordinal".into(),
+                "int" if rhs.ends_with(".read()") => "readValue".into(),
+                "long" if rhs.ends_with(".currentTimeMillis()") => "timeMillis".into(),
+                "long" if rhs.ends_with(".nanoTime()") => "timeNanos".into(),
+                "float" | "double" => "decimal".into(),
+                "long" => "longValue".into(),
+                "Exception" | "Throwable" => "error".into(),
+                _ if ty.ends_with("[]") => "array".into(),
+                _ if stem.len() <= 2 && stem.chars().all(|c| c.is_ascii_alphabetic()) => {
+                    "value".into()
+                }
                 "Object" => "value".into(),
                 _ if stem.len() > 2 && stem.starts_with(char::is_uppercase) && temporary(stem) => {
                     let mut c = stem.chars();
@@ -594,6 +612,17 @@ pub(super) fn lambda(
         "Lkotlin/jvm/functions/Function1;" => ("invoke", 1),
         "Lkotlin/jvm/functions/Function2;" => ("invoke", 2),
         "Lkotlin/jvm/functions/Function3;" => ("invoke", 3),
+        "Lkotlin/jvm/functions/Function4;" => ("invoke", 4),
+        "Lkotlin/jvm/functions/Function5;" => ("invoke", 5),
+        "Ljava/util/function/IntConsumer;"
+        | "Ljava/util/function/LongConsumer;"
+        | "Ljava/util/function/DoubleConsumer;" => ("accept", 1),
+        "Ljava/util/function/UnaryOperator;" | "Ljava/util/function/IntFunction;" => ("apply", 1),
+        "Ljava/util/function/BinaryOperator;" => ("apply", 2),
+        "Ljava/util/function/IntPredicate;" | "Ljava/util/function/LongPredicate;" => ("test", 1),
+        "Ljava/util/function/ToIntFunction;" => ("applyAsInt", 1),
+        "Ljava/util/Comparator;" => ("compare", 2),
+        "Landroid/view/View$OnLongClickListener;" => ("onLongClick", 1),
         "Ljava/lang/Runnable;" => ("run", 0),
         "Ljava/util/concurrent/Callable;" => ("call", 0),
         "Ljava/util/function/Supplier;" => ("get", 0),
