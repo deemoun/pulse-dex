@@ -11,6 +11,19 @@
 //!     assert_eq!(dex.smali_at(0)?, dex.smali("LExample;")?);
 //!     # Ok::<(), pulse_dex::Error>(())
 //!
+//! # Directory builds
+//!
+//! [build] uses [BuildMode::Balanced]. Select [BuildMode::Fast] to keep
+//! parsed bodies in memory or [BuildMode::LowMemory] to parse in two passes.
+//! The threshold applies to each Smali directory separately. These modes do
+//! not impose a hard memory limit or change in-memory [assemble] calls.
+//!
+//! ```no_run
+//! use pulse_dex::{BuildMode, BuildOptions};
+//! BuildOptions::default().build_with_mode("decoded/smali", "classes.dex", BuildMode::LowMemory)?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! Parallel operations use the current Rayon pool. The library does not configure
 //! a global pool. For a bounded worker count use a local Rayon pool's install method.
 #![deny(missing_docs)]

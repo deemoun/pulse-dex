@@ -93,3 +93,32 @@ fn owned_input_and_multiple_batches_preserve_order() {
         assert_eq!(fs::read_to_string(path).unwrap(), text);
     }
 }
+
+const METHOD: &str = ".class public LProbe;\n.super Ljava/lang/Object;\n.method public static choose(I)I\n    .registers 2\n    const/4 v0, 0x1\n    if-eqz p0, :done\n    add-int/2addr v0, p0\n    :done\n    return v0\n.end method\n";
+
+#[test]
+fn mutated_method_dex_and_smali() {
+    let seed = assemble(&[METHOD]).unwrap();
+    pulse_dex::verify_dex(&seed).unwrap();
+    exercise(&seed, |bytes| {
+        let _ = pulse_dex::verify_dex(bytes);
+        if let Ok(dex) = DexFile::from_bytes(bytes) {
+            let _ = dex.disassemble();
+        }
+    });
+    exercise(METHOD.as_bytes(), |bytes| {
+        let text = String::from_utf8_lossy(bytes);
+        if let Ok(output) = assemble(&[text.as_ref()]) {
+            pulse_dex::verify_dex(&output).unwrap();
+            DexFile::from_vec(output).unwrap().disassemble().unwrap();
+        }
+    });
+}
+
+#[test]
+fn malformed_method_operands_are_rejected() {
+    for bad in ["if-eqz p0, :missing", "if-eqz", "if-eqz p0,"] {
+        let input = METHOD.replace("if-eqz p0, :done", bad);
+        assert!(assemble(&[input]).is_err(), "{bad}");
+    }
+}

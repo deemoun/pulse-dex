@@ -9,7 +9,7 @@ documentation = "https://docs.rs/pulse-dex"
 readme = "README.md"
 keywords = ["android", "dex", "smali", "apk", "dalvik"]
 categories = ["development-tools", "parser-implementations"]
-include = ["src/**", "tests/**", "examples/**", "COPYING", "README.md", "CHANGELOG.md", "Cargo.lock"]
+include = ["/src/**", "/tests/**", "/examples/**", "/COPYING", "/README.md", "/CHANGELOG.md", "/Cargo.lock"]
 license = "GPL-3.0-only"
 
 [package.metadata.docs.rs]

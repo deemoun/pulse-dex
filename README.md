@@ -11,12 +11,14 @@ PulseDEX powers DEX workflows originally developed for
 [PulseAPK-Core](https://github.com/deemoun/PulseAPK-Core), a desktop toolkit for Android APKs.
 You can use this repository independently.
 
-## PulseDEX 1.2.0 · local release candidate
+## PulseDEX 1.2.0 · release candidate
 
-This checkout imports Apktool Smali folders and public IDs, checks generated
+PulseDEX 1.2.0 imports Apktool Smali folders and public IDs, checks generated
 DEX files, and supports automatic multidex partitioning. The Java viewer
 also recovers additional loops and simplifies jumps to return statements.
-[Changes and limitations](CHANGELOG.md)
+Existing directory builds default to Balanced. Choose [Fast or LowMemory](#directory-build-modes)
+to prioritize throughput or memory usage. See the [release notes](https://github.com/deemoun/pulse-dex/blob/main/RELEASE_NOTES.md)
+and [changes and limitations](CHANGELOG.md).
 
 ### Latest published version · 1.1.0
 
@@ -103,7 +105,7 @@ the linked version or `pulse-dex --version` to check an installed CLI.
 Java-like pseudocode, diagnostic wording and progress messages can change
 as the renderer and analysis improve. Use the typed Rust API for integration.
 
-### New in the 1.2.0 checkout
+### New in 1.2.0
 
 Run the example from the repository with a fresh destination.
 

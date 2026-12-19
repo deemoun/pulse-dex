@@ -39,7 +39,7 @@ for apk, digest in inputs.items():
 results = {}
 for i, (file, dex, src, size) in enumerate(jobs):
     # Rotate first position to spread the effects of warm filesystem caches.
-    k = i % len(modes)
+    k = (i + int(env.get("PULSE_BENCH_ROTATION", "0"))) % len(modes)
     for mode in modes[k:] + modes[:k]:
         dest = out / mode / (file.stem + "." + dex)
         dest.parent.mkdir(exist_ok=True)

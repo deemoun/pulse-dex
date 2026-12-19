@@ -8,6 +8,10 @@ The minimum supported Rust version is 1.89.
 
 ```sh
 cargo fmt --all -- --check
+PULSE_FUZZ_CASES=5000 cargo test --locked --all-features --test robustness
+cargo semver-checks --baseline-version 1.1.0 --all-features
+cargo semver-checks --baseline-version 1.1.0 --only-explicit-features
+cargo package --list --locked
 cargo clippy --workspace --locked --all-features --all-targets -- -D warnings
 cargo test --workspace --all-features --locked
 cargo test --workspace --no-default-features --locked
